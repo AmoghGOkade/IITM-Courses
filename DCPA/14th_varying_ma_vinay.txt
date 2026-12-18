@@ -1,0 +1,156 @@
+/*
+ Generate a sine triangle PWM with carrier frequency of 5 kHz on EPWM2A,
+ complementary pulse on EPWM2B.
+ Modulating signal frequency = 40 Hz.
+ Modulation index steps 0.1 -> 0.9 in steps of 0.1, changing every 1 sec,
+ and resets to 0.1 after 0.9.
+ Sampling is done once per carrier period (200 us) in the ePWM2 interrupt.
+ */
+
+#include "F28x_Project.h"
+#include "math.h"
+
+#define PI          3.14159265358979323846
+#define TS          200e-6      // sampling time = carrier period (1/5 kHz)
+#define STEP_COUNT  5000        // 1 sec / 200 us = 5000 interrupts
+
+void Gpio_select(void);
+void Setup_ePWM(void);
+extern interrupt void epwm2_isr(void);
+
+float theta = 0, sinevalue,sinevalue1, sineshifted,sineshifted1, modindex = 0.1;
+int sinefreq = 40;
+Uint16 modstep = 1;             // 1..9  -> modindex = 0.1 * modstep
+Uint32 tickcount = 0;
+
+void main(void)
+{
+    InitSysCtrl();
+    DINT;
+
+    Gpio_select();
+    Setup_ePWM();
+
+    InitPieCtrl();
+    IER = 0x0000;
+    IFR = 0x0000;
+    InitPieVectTable();
+
+    EALLOW;
+    PieVectTable.EPWM2_INT = &epwm2_isr;
+    EDIS;
+
+    IER |= M_INT3;
+    PieCtrlRegs.PIEIER3.bit.INTx2 = 1;      // EPWM2_INT is PIE group 3, INTx2
+
+    EINT;
+    ERTM;
+
+    while(1)
+    {
+    }
+}
+
+void Gpio_select(void)
+{
+    EALLOW;
+    GpioCtrlRegs.GPAMUX1.bit.GPIO2 = 1;     // EPWM2A
+    GpioCtrlRegs.GPAMUX1.bit.GPIO3 = 1;     // EPWM2B
+    GpioCtrlRegs.GPAMUX1.bit.GPIO6 = 1;     // EPWM2A
+    GpioCtrlRegs.GPAMUX1.bit.GPIO7 = 1;     // EPWM2B
+    GpioCtrlRegs.GPAMUX1.bit.GPIO8 = 1;     // EPWM2A
+    GpioCtrlRegs.GPAMUX1.bit.GPIO9 = 1;     // EPWM2B
+    EDIS;
+}
+
+void Setup_ePWM(void)
+{
+    // ePWM2 configuration: 5 kHz up-down carrier
+    // EPWMCLK = 100 MHz -> fc = 100e6 / (2 * 10000) = 5 kHz
+
+
+    //ePWM 4 configuration
+
+
+    EPwm4Regs.TBCTL.bit.CLKDIV = 0;
+
+    EPwm4Regs.TBCTL.bit.HSPCLKDIV = 0;
+
+    EPwm4Regs.TBCTL.bit.CTRMODE = 2;
+
+    EPwm4Regs.TBPRD = 10000;
+
+    EPwm4Regs.AQCTLA.all = 0x0090;
+
+    EPwm4Regs.DBCTL.bit.OUT_MODE = 3;
+
+    EPwm4Regs.DBCTL.bit.POLSEL = 2;
+
+
+
+    EPwm5Regs.TBCTL.bit.CLKDIV = 0;
+
+    EPwm5Regs.TBCTL.bit.HSPCLKDIV = 0;
+
+    EPwm5Regs.TBCTL.bit.CTRMODE = 2;
+
+    EPwm5Regs.TBPRD = 10000;
+
+    EPwm5Regs.AQCTLA.all = 0x0090;
+
+    EPwm5Regs.DBCTL.bit.OUT_MODE = 3;
+
+    EPwm5Regs.DBCTL.bit.POLSEL = 2;
+
+
+    EPwm2Regs.TBCTL.bit.CLKDIV = 0;
+
+      EPwm2Regs.TBCTL.bit.HSPCLKDIV = 0;
+
+      EPwm2Regs.TBCTL.bit.CTRMODE = 0;
+
+      EPwm2Regs.TBPRD = 20000;
+
+      EPwm2Regs.AQCTLA.all = 0x0012;
+
+      EPwm2Regs.CMPA.bit.CMPA = 10000;
+
+
+      EPwm2Regs.ETSEL.bit.INTSELCMP = 0;
+
+      EPwm2Regs.ETSEL.bit.INTEN = 1;
+
+      EPwm2Regs.ETSEL.bit.INTSEL = 4;
+
+      EPwm2Regs.ETPS.bit.INTPRD = 1;
+
+      EPwm2Regs.ETCLR.bit.INT = 1;
+}
+
+extern interrupt void epwm2_isr(void)
+{
+    // Modulation index update every 1 sec
+    tickcount++;
+    if(tickcount >= STEP_COUNT)
+    {
+        tickcount = 0;
+        modstep++;
+        if(modstep > 12)
+            modstep = 1;                    // reset to 0.1 after 0.9
+        modindex = 0.1f * modstep;
+    }
+
+    // Modulating signal
+    theta = theta + (2.0 * PI * sinefreq * TS);
+
+
+    sinevalue    = sin(theta);
+    sinevalue1    = -sinevalue;
+    sineshifted  = 0.5 + (modindex * sinevalue) / 2.0;
+    sineshifted1  = 0.5 + (modindex * sinevalue1) / 2.0;
+    EPwm4Regs.CMPA.bit.CMPA = (Uint16)(sineshifted * EPwm4Regs.TBPRD);
+    EPwm5Regs.CMPA.bit.CMPA = (Uint16)(sineshifted1 * EPwm5Regs.TBPRD);
+
+    EPwm2Regs.ETCLR.bit.INT = 1;
+    PieCtrlRegs.PIEACK.all  = PIEACK_GROUP3;
+}

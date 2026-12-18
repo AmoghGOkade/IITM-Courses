@@ -1,0 +1,74 @@
+/*
+Blink both LEDs for 1 second ON and 1 second OFF using ePWM interrupts. I will do on EPWM3
+*/
+
+#include "F28x_Project.h"
+void Gpio_select(void);
+void Setup_ePWM(void);
+extern interrupt void epwm3_isr(void);
+int in_intr=0;
+
+void main(void)
+{
+    InitSysCtrl();
+    DINT;
+    Gpio_select();
+    Setup_ePWM();
+
+    InitPieCtrl();
+    IER = 0x0000;
+    IFR = 0x0000;
+    InitPieVectTable();
+
+    EALLOW;
+    PieVectTable.EPWM3_INT = &epwm3_isr;
+    EDIS;
+    IER |= M_INT3;
+    PieCtrlRegs.PIEIER3.bit.INTx3 = 1;
+    EINT;
+    ERTM;
+
+    while(1)
+    {
+        while (in_intr<1000) {};        //Toggle every 1000 interrupts
+        GpioDataRegs.GPBTOGGLE.bit.GPIO34 = 1;
+        GpioDataRegs.GPATOGGLE.bit.GPIO31 = 1;
+        in_intr=0;
+    }
+}
+
+void Gpio_select(void)
+{
+    EALLOW;
+    GpioCtrlRegs.GPAMUX1.bit.GPIO4=1;       //3A
+    GpioCtrlRegs.GPAMUX1.bit.GPIO5=1;       //3B
+    GpioCtrlRegs.GPAMUX2.bit.GPIO31=0;          //Pin 31 Set as GPIO
+    GpioCtrlRegs.GPBMUX1.bit.GPIO34=0;          //Pin 34 Set as GPIO
+    GpioCtrlRegs.GPADIR.bit.GPIO31=1;           //Set as Output
+    GpioCtrlRegs.GPBDIR.bit.GPIO34=1;           //Set as Output
+    EDIS;
+}
+
+void Setup_ePWM(void)
+{
+    //ePWM 3 configuration
+    EPwm3Regs.TBCTL.bit.CLKDIV = 1;
+    EPwm3Regs.TBCTL.bit.HSPCLKDIV = 1;
+    //fCLK = 25MHz
+    EPwm3Regs.TBCTL.bit.CTRMODE = 0;        //up counter
+    EPwm3Regs.TBPRD = 25000;                //interrupt every 1KHz, that is, 1ms
+    EPwm3Regs.CMPA.bit.CMPA = 500;      //can be anything. It just has to happen periodically
+
+    EPwm3Regs.ETSEL.bit.INTSELCMP = 0;      //not sure what exactly this is. Seems like it links the interrupt to CMPA
+    EPwm3Regs.ETSEL.bit.INTEN = 1;          //Enable interrupt
+    EPwm3Regs.ETSEL.bit.INTSEL = 4;         //At CMPA (up)
+    EPwm3Regs.ETPS.bit.INTPRD = 1;          //Generate at the 1st event
+    EPwm3Regs.ETCLR.bit.INT = 1;            //Need to set to 1 for further interrupts to be generated
+}
+
+extern interrupt void epwm3_isr(void)
+{
+    in_intr+=1;
+    PieCtrlRegs.PIEACK.all = PIEACK_GROUP3;     //ACK
+    EPwm3Regs.ETCLR.bit.INT = 1;                //Need to set to 1 for further interrupts to be generated
+}

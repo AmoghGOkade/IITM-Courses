@@ -1,0 +1,75 @@
+/*
+ Generate a sine triangle PWM with carrier frequency of 5 kHz.
+ The modulating signal has a frequency of 40 Hz. Assuming a modulation index of 0.8 and sampling time of
+ 10us, generate the PWM in EPWM1A using ePWM interrupt. Generate the complementary pulse on EPWM1B.
+ Use timer interrupts, not ePWM interrupts
+ */
+
+#include "F28x_Project.h"
+#include "math.h"
+#define PI 3.14159265358979323846
+void Gpio_select(void);
+void Setup_ePWM(void);
+extern interrupt void cpu_timer0_isr(void);
+float theta = 0, sinevalue, sineshifted, modindex = 0.8;
+int sinefreq = 40;
+
+void main(void)
+{
+    InitSysCtrl();
+    DINT;
+    Gpio_select();
+    Setup_ePWM();
+
+    InitPieCtrl();
+    IER = 0x0000;
+    IFR = 0x0000;
+    InitPieVectTable();
+
+    EALLOW;
+    PieVectTable.TIMER0_INT = &cpu_timer0_isr;
+    EDIS;
+
+    InitCpuTimers();
+    ConfigCpuTimer(&CpuTimer0, 200, 10);    //200 is CPU CLK. 3rd parameter is time in us
+    CpuTimer0Regs.TCR.all = 0x4000;             //Enable Timer0
+    IER |= M_INT1;
+    PieCtrlRegs.PIEIER1.bit.INTx7 = 1;          //Timer0 affects x.7 interrupt
+    EINT;
+    ERTM;
+
+    while(1) {}
+}
+
+void Gpio_select(void)
+{
+    EALLOW;
+    //1 - 16 GPIOs are in GPAMUX1
+    GpioCtrlRegs.GPAMUX1.bit.GPIO0=1;   //1A as ePWM
+    GpioCtrlRegs.GPAMUX1.bit.GPIO1=1;   //1B " "
+    EDIS;
+}
+
+void Setup_ePWM(void)
+{
+    //ePWM 1 configuration
+    EPwm1Regs.TBCTL.bit.CLKDIV = 0;
+    EPwm1Regs.TBCTL.bit.HSPCLKDIV = 0;  //CLK is 100MHz
+    EPwm1Regs.TBCTL.bit.CTRMODE = 2;    //up-down
+    EPwm1Regs.TBPRD = 10000;            //5KHz is the freq. of the up-down triangle (CLK/(2*TBPRD)), which is the carrier (triangle) frequency. The CMPA is itself changed to emulate the changing sine wave. There is no actual sine or triangle (the triangle is internal to ePWM4, there is no output voltage)
+
+    //Sequence of 2 bits makes a decision - 00 is Do nothing, 01 is Clear o/p, 10 is Set o/p, 11 is Toggle o/p
+    //b0,1 is for when CTR=0. b2,3 is for when CTR=TBPRD (max val). b4,5 is for when CTR=CMPA on up-count. b6,7 is for when CTR=CMPA on down-count
+    EPwm1Regs.AQCTLA.all = 0x0090;      //0000 0000 1001 0000 - When CTR=CMPA (up), CLEAR o/p. When CTR=CMPA (down), SET o/p. Duty of CMPA/TBPRD
+    EPwm1Regs.DBCTL.bit.OUT_MODE = 3;
+    EPwm1Regs.DBCTL.bit.POLSEL = 2;     //Generates a complement on 4B
+}
+
+extern interrupt void cpu_timer0_isr(void)
+{
+    theta = theta + (2.0 * PI * sinefreq * 10e-6);      // calculate the new value of what the sine wave would have had - every sampling instant, 10us set by TBPRD3
+    sinevalue = sin(theta);
+    sineshifted = 0.5 + (modindex * sinevalue)/2.0;     //standard - so that the sine wave is centred around TBPRD/2 of the triangular wave (up-down counter) and has amplitude ma*(TBPRD/2)
+    EPwm1Regs.CMPA.bit.CMPA = sineshifted * EPwm1Regs.TBPRD;        //sine value = TBPRD/2*(1 + ma*sinwt)
+    PieCtrlRegs.PIEACK.all = PIEACK_GROUP1;     //Acknowledgment
+}

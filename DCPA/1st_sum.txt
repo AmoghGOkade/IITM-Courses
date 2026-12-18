@@ -1,0 +1,17 @@
+#include "F28x_Project.h"
+int x=0, y=0, sum;
+
+void main(void)
+{
+//    InitSysCtrl();
+    DINT;
+//    InitPieCtrl();
+    IER=0x0000;
+    IFR=0x0000;
+//    InitPieVectTable();
+
+    while(1)
+    {
+        sum=x+y;
+    }
+}

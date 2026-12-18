@@ -1,0 +1,86 @@
+/*
+ Generate a sine triangle PWM with carrier frequency of 5 kHz.
+ The modulating signal has a frequency of 40 Hz. Assuming a modulation index of 0.8 and sampling time of
+ 10us, generate the PWM in EPWM4A using ePWM interrupt. Generate the complementary pulse on EPWM4B.
+ */
+
+#include "F28x_Project.h"
+#include "math.h"
+#define PI 3.14159265358979323846
+void Gpio_select(void);
+void Setup_ePWM(void);
+extern interrupt void epwm3_isr(void);
+float theta = 0, sinevalue, sineshifted, modindex = 0.8;
+int sinefreq = 40;
+
+void main(void)
+{
+    InitSysCtrl();
+    DINT;
+    Gpio_select();
+    Setup_ePWM();
+
+    InitPieCtrl();
+    IER = 0x0000;
+    IFR = 0x0000;
+    InitPieVectTable();
+
+    EALLOW;
+    PieVectTable.EPWM3_INT = &epwm3_isr;
+    EDIS;
+
+    IER |= M_INT3;
+    PieCtrlRegs.PIEIER3.bit.INTx3 = 1;
+    EINT;
+    ERTM;
+
+    while(1) {}
+}
+
+void Gpio_select(void)
+{
+    EALLOW;
+    GpioCtrlRegs.GPAMUX1.bit.GPIO4=1;   //3A as ePWM
+    GpioCtrlRegs.GPAMUX1.bit.GPIO5=1;   //3B " "
+    GpioCtrlRegs.GPAMUX1.bit.GPIO6=1;   //4A " "
+    GpioCtrlRegs.GPAMUX1.bit.GPIO7=1;   //4B " "
+    EDIS;
+}
+
+void Setup_ePWM(void)
+{
+    //ePWM 4 configuration
+    EPwm4Regs.TBCTL.bit.CLKDIV = 0;
+    EPwm4Regs.TBCTL.bit.HSPCLKDIV = 0;  //CLK is 100MHz
+    EPwm4Regs.TBCTL.bit.CTRMODE = 2;    //up-down
+    EPwm4Regs.TBPRD = 10000;            //5KHz is the freq. of the up-down triangle (CLK/(2*TBPRD)), which is the carrier (triangle) frequency. The CMPA is itself changed to emulate the changing sine wave. There is no actual sine or triangle (the triangle is internal to ePWM4, there is no output voltage)
+    //Sequence of 2 bits makes a decision - 00 is Do nothing, 01 is Clear o/p, 10 is Set o/p, 11 is Toggle o/p
+    //b0,1 is for when CTR=0. b2,3 is for when CTR=TBPRD (max val). b4,5 is for when CTR=CMPA on up-count. b6,7 is for when CTR=CMPA on down-count
+    EPwm4Regs.AQCTLA.all = 0x0090;      //0000 0000 1001 0000 - When CTR=CMPA (up), CLEAR o/p. When CTR=CMPA (down), SET o/p. Duty of CMPA/TBPRD
+    EPwm4Regs.DBCTL.bit.OUT_MODE = 3;
+    EPwm4Regs.DBCTL.bit.POLSEL = 2;     //Generates a complement on 4B
+
+    //ePWM 3 configuration
+    EPwm3Regs.TBCTL.bit.CLKDIV = 0;
+    EPwm3Regs.TBCTL.bit.HSPCLKDIV = 0;  //CLK is 100MHz
+    EPwm3Regs.TBCTL.bit.CTRMODE = 0;    //up count
+    EPwm3Regs.TBPRD = 1000;             //100KHz is the up counter freq. so interrupts every 100KHz - this is the sampling frequency (at which the sine wave values are updated)
+//    EPwm3Regs.AQCTLA.all = 0x0012;      //Needed only for generating pulses, not needed for interrupts
+    EPwm3Regs.CMPA.bit.CMPA = 500;      //Can be anything - the interrupt is generated every cycle anyways
+
+    EPwm3Regs.ETSEL.bit.INTSELCMP = 0;      //not sure what exactly this is. Seems like it links the interrupt to CMPA
+    EPwm3Regs.ETSEL.bit.INTEN = 1;          //Enable interrupt
+    EPwm3Regs.ETSEL.bit.INTSEL = 4;         //Interrupt at CMPA (up)
+    EPwm3Regs.ETPS.bit.INTPRD = 1;          //Generate at the 1st event
+    EPwm3Regs.ETCLR.bit.INT = 1;            //Need to set to 1 for further interrupts to be generated
+}
+
+extern interrupt void epwm3_isr(void)
+{
+    theta = theta + (2.0 * PI * sinefreq * 10e-6);      // calculate the new value of what the sine wave would have had - every sampling instant, 10us set by TBPRD3
+    sinevalue = sin(theta);
+    sineshifted = 0.5 + (modindex * sinevalue)/2.0;     //standard - so that the sine wave is centred around TBPRD/2 of the triangular wave (up-down counter) and has amplitude ma*(TBPRD/2)
+    EPwm4Regs.CMPA.bit.CMPA = sineshifted * EPwm4Regs.TBPRD;        //sine value = TBPRD/2*(1 + ma*sinwt)
+    PieCtrlRegs.PIEACK.all = PIEACK_GROUP3;                         //ACK
+    EPwm3Regs.ETCLR.bit.INT = 1;                                    //Need to set to 1 for further interrupts to be generated
+}

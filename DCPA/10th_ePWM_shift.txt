@@ -1,0 +1,53 @@
+/* Generate a 1 kHz PWM signal with 30% duty using ePWM channel 1A.
+Use up counting mode. Configure ePWM2 to generate a similar PWM but 30-degree phase-shifted from that of ePWM1 */
+
+#include "F28x_Project.h"
+void Gpio_select(void);
+void Setup_ePWM(void);
+
+void main(void)
+{
+    InitSysCtrl();
+    DINT;
+    Gpio_select();
+    Setup_ePWM();
+
+    while(1) {}
+}
+
+void Gpio_select(void)
+{
+    EALLOW;
+    GpioCtrlRegs.GPAMUX1.bit.GPIO0=1;
+    GpioCtrlRegs.GPAMUX1.bit.GPIO2=1;
+    EDIS;
+}
+
+void Setup_ePWM(void)
+{
+    //-------- ePWM 1 Configuration (MASTER) -----------
+    EPwm1Regs.TBCTL.bit.CLKDIV=1;
+    EPwm1Regs.TBCTL.bit.HSPCLKDIV=1;
+    //CLK freq. becomes 25MHz per count
+    EPwm1Regs.TBCTL.bit.CTRMODE=0;      //up counter
+    EPwm1Regs.TBPRD=25000;      //1KHz PWM, 25MHz per count => 25k counts
+    EPwm1Regs.CMPA.bit.CMPA = 7500;     //0.3*TBPRD
+    EPwm1Regs.AQCTLA.all=0x0012;    //see ePWM_complement
+
+    //to set as master
+    EPwm1Regs.TBCTL.bit.PHSEN=0;
+    EPwm1Regs.TBCTL.bit.SYNCOSEL=1;
+
+    //-------- ePWM 2 configuration (SLAVE) ------------
+    EPwm2Regs.TBCTL.bit.CLKDIV=1;
+    EPwm2Regs.TBCTL.bit.HSPCLKDIV=1;
+    EPwm2Regs.TBCTL.bit.CTRMODE=0;
+    EPwm2Regs.TBPRD=25000;
+    EPwm2Regs.CMPA.bit.CMPA = 7500;
+    EPwm2Regs.AQCTLA.all=0x0012;
+
+    //to set as slave
+    EPwm2Regs.TBCTL.bit.PHSEN=1;
+    EPwm2Regs.TBCTL.bit.SYNCOSEL=0;
+    EPwm2Regs.TBPHS.bit.TBPHS=2083;     //(phi/360)*TBPRD. 25000/12 = 2083.33
+}

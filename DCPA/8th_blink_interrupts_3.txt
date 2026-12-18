@@ -1,0 +1,60 @@
+// LEDs should toggle at 2s - ON, OFF, 4s - ON, OFF, 6s - ON, OFF, ...
+
+#include "F28x_Project.h"
+void Gpio_select(void);
+extern interrupt void cpu_timer0_isr(void);
+int i=0, curr=1;
+
+void main(void)
+{
+    InitSysCtrl();      //initializes timers
+    Gpio_select();      //custom function to enable GPIOs and set their direction
+    DINT;
+    InitPieCtrl();
+    IER = 0x0000;
+    IFR = 0x0000;
+    InitPieVectTable();
+
+    EALLOW;
+    PieVectTable.TIMER0_INT = &cpu_timer0_isr;
+    EDIS;
+
+    InitCpuTimers();
+    ConfigCpuTimer(&CpuTimer0, 200, 2000000);    //200 is CPU CLK. 3rd parameter is time in us
+    CpuTimer0Regs.TCR.all = 0x4000;             //Enable Timer0
+    IER |= M_INT1;                              //Select the CPU INT bit
+    PieCtrlRegs.PIEIER1.bit.INTx7 = 1;          //Timer0 affects x.7 interrupt
+    EINT;
+    ERTM;
+
+    while(1)
+    {
+        while(CpuTimer0.InterruptCount == 0);       //wait till InterruptCount is > 0
+        CpuTimer0.InterruptCount = 0;               //Set the count
+
+        i+=1;
+        if (i==(curr/2 + curr%2))    //toggle LEDs. curr=1, 2 should match to i=1. curr=3, 4 should match to i=2. curr=5,6 should match to i=3. and so on...
+        {
+            GpioDataRegs.GPATOGGLE.bit.GPIO31 = 1;
+            GpioDataRegs.GPBTOGGLE.bit.GPIO34 = 1;
+            curr+=1;
+            i=0;
+        }
+    }
+}
+
+void Gpio_select(void)
+{
+    EALLOW;
+    GpioCtrlRegs.GPAMUX2.bit.GPIO31=0;          //Pin 31 Set as GPIO
+    GpioCtrlRegs.GPBMUX1.bit.GPIO34=0;          //Pin 34 Set as GPIO
+    GpioCtrlRegs.GPADIR.bit.GPIO31=1;           //Set as Output
+    GpioCtrlRegs.GPBDIR.bit.GPIO34=1;           //Set as Output
+    EDIS;
+}
+
+extern interrupt void cpu_timer0_isr(void)
+{
+    CpuTimer0.InterruptCount++;     //Set the count to 1 so that it come out oh while()
+    PieCtrlRegs.PIEACK.all = PIEACK_GROUP1;     //Acknowledgment
+}

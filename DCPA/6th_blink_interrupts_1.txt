@@ -1,0 +1,50 @@
+// Blink one D9 LED at 2s
+
+#include "F28x_Project.h"
+void Gpio_select(void);
+extern interrupt void cpu_timer0_isr(void);
+
+void main(void)
+{
+    InitSysCtrl();      //initializes timers
+    Gpio_select();      //custom function to enable GPIOs and set their direction
+    DINT;
+    InitPieCtrl();
+    IER = 0x0000;
+    IFR = 0x0000;
+    InitPieVectTable();
+
+    EALLOW;
+    PieVectTable.TIMER0_INT = &cpu_timer0_isr;
+    EDIS;
+
+    InitCpuTimers();
+    ConfigCpuTimer(&CpuTimer0, 200, 2000000);    //200 is CPU CLK. 3rd parameter is time in us
+    CpuTimer0Regs.TCR.all = 0x4000;             //Enable Timer0
+    IER |= M_INT1;                              //Select the CPU INT bit
+    PieCtrlRegs.PIEIER1.bit.INTx7 = 1;          //Timer0 affects x.7 interrupt
+    EINT;
+    ERTM;
+
+    while(1)
+    {
+        while(CpuTimer0.InterruptCount == 0);       //wait till InterruptCount is > 0
+        CpuTimer0.InterruptCount = 0;               //Set the count
+        GpioDataRegs.GPBTOGGLE.bit.GPIO34 = 1;      //Toggle LED
+    }
+}
+
+void Gpio_select(void)
+{
+    EALLOW;
+    GpioCtrlRegs.GPBMUX1.bit.GPIO34 = 0;
+    GpioCtrlRegs.GPBDIR.bit.GPIO34 = 1;     //set as output GPIO
+    EDIS;
+}
+
+extern interrupt void cpu_timer0_isr(void)
+{
+    CpuTimer0.InterruptCount++;     //Set the count to 1 so that it come out oh while()
+    //We never do work in the ISR, we take it to main() and do
+    PieCtrlRegs.PIEACK.all = PIEACK_GROUP1;     //Acknowledgment
+}

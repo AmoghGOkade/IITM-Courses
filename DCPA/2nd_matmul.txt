@@ -1,0 +1,43 @@
+#include "F28x_Project.h"
+#define m 1     //declaring m, n and o as int gives errors
+#define n 5
+#define o 1
+
+//1st input matrix with dimensions m x n
+int a[m][n] =
+{
+ {1, 2, 3, 4, 5}
+};
+
+//2nd input matrix with dimensions n x o
+int b[n][o] =
+{
+ {1}, {2}, {3}, {4}, {5}
+};
+
+int mult[m][o] = {0};
+
+void main(void)
+{
+    DINT;
+    IER=0x0000;
+    IFR=0x0000;
+
+    int i, j, k;
+
+    while(1)
+    {
+        for (i=0; i<m; i++)
+        {
+            for (j=0; j<o; j++)
+            {
+                mult[i][j] = 0;
+                for (k=0; k<n; k++)
+                {
+                    mult[i][j] += a[i][k] * b[k][j];
+                }
+            }
+        }
+    }
+
+}

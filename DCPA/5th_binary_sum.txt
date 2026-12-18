@@ -1,0 +1,59 @@
+/*Blinking 2 LEDs (D9, D10) using delay loop */
+
+#include "F28x_Project.h"
+long d = 500000;        //int is only 16 bit, can't take values more than 32767. Long is 32 bit
+
+int x=0, y=0;
+int a=1, b=1;
+
+void Gpio_select();
+void delay_loop();
+void GPIO_set(int x, int y);    //x is MSB
+
+void main(void)
+{
+    InitSysCtrl();
+    Gpio_select();
+    DINT;
+
+    while(1)
+    {
+        x = (a+b)&(2);      //x is 0 only if 2nd bit is 0
+        y = (a+b)&(1);
+        GPIO_set(x, y);
+        delay_loop();
+    }
+}
+
+void GPIO_set(int x, int y)
+{
+    EALLOW;
+
+    if (x==0) GpioDataRegs.GPBSET.bit.GPIO34 = 1;
+    else GpioDataRegs.GPBCLEAR.bit.GPIO34 = 1;     //D9 i.e. red LED glows when CLEAR = 1
+
+    if (y==0) GpioDataRegs.GPASET.bit.GPIO31 = 1;
+    else GpioDataRegs.GPACLEAR.bit.GPIO31 = 1;     //D10 i.e. blue LED glows when CLEAR=1
+
+    EDIS;
+}
+
+void Gpio_select(void)
+{
+    EALLOW;
+
+    GpioCtrlRegs.GPAMUX2.bit.GPIO31=0;          //Pin 31 Set as GPIO
+    GpioCtrlRegs.GPBMUX1.bit.GPIO34=0;          //Pin 34 Set as GPIO
+    GpioCtrlRegs.GPADIR.bit.GPIO31=1;           //Set as Output
+    GpioCtrlRegs.GPBDIR.bit.GPIO34=1;           //Set as Output
+
+    EDIS;
+}
+
+void delay_loop()
+{
+    long i;
+    for (i=0;i<d;i++)
+    {
+    }
+}
