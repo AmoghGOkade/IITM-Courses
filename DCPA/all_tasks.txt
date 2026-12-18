@@ -1,0 +1,449 @@
+// Integrated Task: CPU Timer Soft Start -> PI Control Handover with Interleaved Boost & SPWM
+#include "F28x_Project.h"
+#include "boost_sim.h"
+#include <math.h>
+
+// --- STEP 8: INITIAL LOAD RESISTANCE ---
+volatile float r = 326.0f;
+
+// --- FAULT VARIABLES ---
+#define CURRENT_LIMIT 6.0f
+int fault = 0;
+int manual_fault_clear = 0;
+
+// --- TIMER & SOFT START VARIABLES ---
+int soft_start_done = 0;
+extern interrupt void cpu_timer0_isr(void);
+
+// --- INTERLEAVED & SPWM VARIABLES ---
+#define SWITCHING_FREQ_KHZ  100
+#define DEADTIME_NS         40
+#define OUTPUT_FREQ_HZ      50.0f
+#define MOD_INDEX           0.85f
+#define TWO_PI              6.28318530f
+
+#define TBCLK_HZ    25000000UL
+#define TBPRD_VAL   ((Uint16)(TBCLK_HZ / (SWITCHING_FREQ_KHZ * 1000UL)) - 1)
+#define DEADBAND    ((Uint16)((DEADTIME_NS * (TBCLK_HZ / 1000000UL)) / 1000UL))
+#define DELTA_THETA (TWO_PI * OUTPUT_FREQ_HZ / (SWITCHING_FREQ_KHZ * 1000.0f))
+
+float theta = 0.0f;
+Uint16 spwm_on = 0;
+
+// --- PI COMPENSATOR & ADC VARIABLES ---
+float Gc0 = 0.00264f;
+float omegaI = 47193.18f;
+float Ts = 10e-6f;
+
+static float A_pi, B_pi;
+float dn_1 = 0.0f;
+float en_1 = 0.0f;
+const float D_MAX = 0.85f;
+const float D_MIN = 0.0f;
+
+float d_ramp = 0.0f;
+float d_pi = 0.0f;
+float Iset = 0.0f;
+float err = 0.0f;
+
+// --- PROTOTYPES ---
+void InitDACs(void);
+void Gpio_select(void);
+void EPwm_Config(void);
+void ConfigureADC(void);
+void SetupADC(void);
+void PI_init(void);
+float PI_step(float en);
+interrupt void adca2_isr(void);
+
+void main(void){
+    InitSysCtrl();
+    Gpio_select();
+
+    DINT;
+    InitPieCtrl();
+    IER = 0x0000;
+    IFR = 0x0000;
+    InitPieVectTable();
+
+    // Map the Interrupts to the Vector Table
+    EALLOW;
+    PieVectTable.ADCA2_INT = &adca2_isr;
+    PieVectTable.TIMER0_INT = &cpu_timer0_isr;
+    EDIS;
+
+    // Configure Timer 0 (200 MHz, 10 us period for 100 kHz soft start ticks)
+    InitCpuTimers();
+    ConfigCpuTimer(&CpuTimer0, 200, 10);
+    CpuTimer0Regs.TCR.all = 0x4000;
+
+    init_boost_defaults();
+    boost.d = 0.0f;
+
+    ConfigureADC();
+    SetupADC();
+    PI_init();
+
+    GpioDataRegs.GPASET.bit.GPIO31 = 1; // Blue LED OFF
+    GpioDataRegs.GPBSET.bit.GPIO34 = 1; // Red LED OFF
+
+    EALLOW;
+    CpuSysRegs.PCLKCR0.bit.TBCLKSYNC = 0;
+    EDIS;
+
+    init_boost_pwm();
+    EPwm_Config();
+    InitDACs();
+
+    EALLOW;
+    CpuSysRegs.PCLKCR0.bit.TBCLKSYNC = 1;
+    EDIS;
+
+    // Enable Interrupts in PIE
+    PieCtrlRegs.PIEIER10.bit.INTx2 = 1; // ADC ISR
+    PieCtrlRegs.PIEIER1.bit.INTx7 = 1;  // Timer 0 ISR
+
+    IER |= M_INT10;
+    IER |= M_INT1;
+    EINT;
+    ERTM;
+
+    boost.Drive_en = 1;
+
+    while(1){
+        boost.R = r;
+
+        if(fault == 0)
+        {
+            if(boost.Io >= CURRENT_LIMIT)
+            {
+                fault = 1;
+                boost.Drive_en = 0;
+                GpioDataRegs.GPBCLEAR.bit.GPIO34 = 1; // Red LED ON
+                GpioDataRegs.GPASET.bit.GPIO31 = 1;   // Blue LED OFF
+            }
+            else if(boost.Drive_en == 1)
+            {
+                GpioDataRegs.GPACLEAR.bit.GPIO31 = 1; // Blue LED ON
+            }
+        }
+        else
+        {
+            boost.Drive_en = 0;
+            if(manual_fault_clear == 1)
+            {
+                fault = 0;
+                manual_fault_clear = 0;
+                GpioDataRegs.GPBSET.bit.GPIO34 = 1; // Red LED OFF
+                boost.Drive_en = 1;
+            }
+        }
+    }
+}
+
+// --- TIMER 0 ISR: MANAGES THE OPEN-LOOP SOFT START RAMP ---
+interrupt void cpu_timer0_isr(void)
+{
+    if (boost.Drive_en == 1 && soft_start_done == 0)
+    {
+        d_ramp += 0.005f; // Step duty cycle to reach 0.5 in exactly 1 ms
+
+        if (d_ramp >= 0.5f)
+        {
+            d_ramp = 0.5f;
+
+            // CRITICAL: Synchronize the PI controller memory so it starts seamlessly from 0.5
+            dn_1 = 0.5f;
+            en_1 = 0.0f;
+
+            // Hand over control to the PI controller
+            soft_start_done = 1;
+        }
+    }
+
+    // Acknowledge PIE Group 1 to receive more Timer 0 interrupts
+    PieCtrlRegs.PIEACK.all = PIEACK_GROUP1;
+}
+
+// --- PI DIFFERENCE EQUATION ---
+void PI_init(void)
+{
+    float temp = 0.5f * Ts * omegaI;
+    A_pi = Gc0 * (1.0f + temp);
+    B_pi = Gc0 * (temp - 1.0f);
+    dn_1 = 0.0f;
+    en_1 = 0.0f;
+}
+
+float PI_step(float en)
+{
+    float dn_unsat = dn_1 + A_pi*en + B_pi*en_1;
+    float dn = dn_unsat;
+
+    if (dn > D_MAX) dn = D_MAX;
+    if (dn < D_MIN) dn = D_MIN;
+
+    dn_1 = dn;
+    en_1 = en;
+    return dn;
+}
+
+// --- MAIN ISR CONTROL LOOP & HANDOVER (Triggered by ADC) ---
+interrupt void adca2_isr(void)
+{
+    // Acknowledge hardware ADC interrupt flags
+    AdcaRegs.ADCINTFLGCLR.bit.ADCINT2 = 1;
+    if(1 == AdcaRegs.ADCINTOVF.bit.ADCINT2){
+        AdcaRegs.ADCINTFLGCLR.bit.ADCINT2 = 1;
+        AdcaRegs.ADCINTOVFCLR.bit.ADCINT2 = 1;
+    }
+
+    Uint16 cmp;
+    Uint16 cmp2;
+    Uint16 midpoint;
+    float sine;
+
+    // Step simulation synchronously with 100 kHz clock
+    update_boost_state();
+
+    if (boost.Drive_en == 1)
+    {
+        // 1. Hardware ADC reads Pin #23 (0-3.3V scaled to 0-5A)
+        Iset = ((float)AdcaResultRegs.ADCRESULT0) * (5.0f / 4095.0f);
+
+        // 2. Calculate PI Error
+        err = Iset - boost.Il;
+        err = err * 0.1f;
+
+        // 3. STATE MACHINE HANDOVER
+        if (soft_start_done == 0)
+        {
+            // STATE 1: Open-loop Soft Start (Timer 0 is driving d_ramp)
+            boost.d = d_ramp;
+        }
+        else
+        {
+            // STATE 2: Closed-Loop PI Control
+            d_pi = PI_step(err);
+            boost.d = d_pi;
+        }
+
+        // Apply Hard Limits
+        if (boost.d > D_MAX) boost.d = D_MAX;
+        if (boost.d < D_MIN) boost.d = D_MIN;
+
+        // 4. Inverter SPWM Enable logic (waits for DC link buildup)
+        if (spwm_on == 0 && boost.d >= 0.4f)
+        {
+            spwm_on = 1;
+            EALLOW;
+            GpioCtrlRegs.GPAMUX1.bit.GPIO2 = 1;
+            GpioCtrlRegs.GPAMUX1.bit.GPIO3 = 1;
+            EDIS;
+        }
+
+        if (spwm_on == 1)
+        {
+            sine = MOD_INDEX * sinf(theta);
+            cmp2 = (Uint16) (TBPRD_VAL * (0.5f + 0.5f * sine));
+            EPwm2Regs.CMPA.bit.CMPA = cmp2;
+
+            theta = theta + DELTA_THETA;
+            if (theta >= TWO_PI) theta = theta - TWO_PI;
+        }
+    }
+    else
+    {
+        // RESET ALL STATES DURING FAULT OR DRIVE OFF
+        soft_start_done = 0;
+        d_ramp = 0.0f;
+        dn_1 = 0.0f;
+        en_1 = 0.0f;
+
+        boost.d = 0.0f;
+        spwm_on = 0;
+        theta = 0.0f;
+
+        EALLOW;
+        GpioCtrlRegs.GPAMUX1.bit.GPIO2 = 0;
+        GpioCtrlRegs.GPAMUX1.bit.GPIO3 = 0;
+        GpioDataRegs.GPACLEAR.bit.GPIO2 = 1;
+        GpioDataRegs.GPACLEAR.bit.GPIO3 = 1;
+        EDIS;
+    }
+
+    // ORIGINAL DOWN-COUNT MATH
+    cmp = (Uint16) (TBPRD_VAL * (1.0f - boost.d));
+    EPwm3Regs.CMPA.bit.CMPA = cmp;
+    EPwm4Regs.CMPA.bit.CMPA = cmp;
+
+    // STEP 5 REQUIREMENT: Midpoint is halfway through the DOWN-COUNT OFF-time
+    midpoint = cmp / 2;
+    EPwm3Regs.CMPB.bit.CMPB = midpoint;
+    EPwm4Regs.CMPB.bit.CMPB = midpoint;
+
+    // --- STEP 7: DACA & DACB SCALING ---
+    Uint16 DAC_I = (Uint16)(boost.Il * (2045.0f / 100.0f));
+    if(DAC_I > 4095) DAC_I = 4095;
+    DacaRegs.DACVALS.bit.DACVALS = DAC_I;
+
+    // Uint16 DAC_I = (Uint16)(boost.Vc * (2045.0f / 800.0f));
+   //  if(DAC_I > 4095) DAC_I = 4095;
+    // DacaRegs.DACVALS.bit.DACVALS = DAC_I;
+
+    // Uint16 DAC_I = (Uint16)(boost.Io * (2045.0f / 5.0f));
+   //  if(DAC_I > 4095) DAC_I = 4095;
+    // DacaRegs.DACVALS.bit.DACVALS = DAC_I;
+
+    Uint16 DAC_V = (Uint16)(boost.d * (4095.0f/1.0f));
+    if(DAC_V > 4095) DAC_V = 4095;
+    DacbRegs.DACVALS.bit.DACVALS = DAC_V;
+
+    // Acknowledge PIE Group 10
+    PieCtrlRegs.PIEACK.all = PIEACK_GROUP10;
+}
+
+
+// --- PERIPHERAL SETUP FUNCTIONS ---
+
+void ConfigureADC(void){
+    EALLOW;
+    AdcaRegs.ADCCTL2.bit.PRESCALE = 6;
+    AdcSetMode(ADC_ADCA, ADC_RESOLUTION_12BIT, ADC_SIGNALMODE_SINGLE);
+    AdcaRegs.ADCCTL1.bit.INTPULSEPOS = 1;
+    AdcaRegs.ADCCTL1.bit.ADCPWDNZ = 1;
+    EDIS;
+    DELAY_US(1000);
+}
+
+void SetupADC(void){
+    Uint16 acqps;
+    if(ADC_RESOLUTION_12BIT == AdcaRegs.ADCCTL2.bit.RESOLUTION) acqps = 14;
+    else acqps = 63;
+
+    EALLOW;
+    AdcaRegs.ADCSOC0CTL.bit.CHSEL = 14; // Pin #23 (ADCIN14)
+    AdcaRegs.ADCSOC0CTL.bit.ACQPS = acqps;
+
+    // TRIGSEL = 9 connects to EPWM3 SOCA hardware pulse
+    AdcaRegs.ADCSOC0CTL.bit.TRIGSEL = 9;
+
+    // CHAINLESS TRIGGER: Tell ADC to trigger CPU INT2 when EOC0 finishes
+    AdcaRegs.ADCINTSEL1N2.bit.INT2SEL = 0; // EOC0 triggers ADCINT2
+    AdcaRegs.ADCINTSEL1N2.bit.INT2E = 1;   // Enable INT2
+    AdcaRegs.ADCINTFLGCLR.bit.ADCINT2 = 1; // Clear initial flag
+    EDIS;
+}
+
+void Gpio_select(void){
+    EALLOW;
+    GpioCtrlRegs.GPAMUX1.bit.GPIO4 = 1;
+    GpioCtrlRegs.GPAMUX1.bit.GPIO5 = 1;
+    GpioCtrlRegs.GPAMUX1.bit.GPIO6 = 1;
+    GpioCtrlRegs.GPAMUX1.bit.GPIO7 = 1;
+
+    GpioCtrlRegs.GPAMUX1.bit.GPIO2 = 0;
+    GpioCtrlRegs.GPAMUX1.bit.GPIO3 = 0;
+    GpioCtrlRegs.GPADIR.bit.GPIO2 = 1;
+    GpioCtrlRegs.GPADIR.bit.GPIO3 = 1;
+    GpioDataRegs.GPACLEAR.bit.GPIO2 = 1;
+    GpioDataRegs.GPACLEAR.bit.GPIO3 = 1;
+
+    GpioCtrlRegs.GPAMUX2.bit.GPIO31 = 0;
+    GpioCtrlRegs.GPBMUX1.bit.GPIO34 = 0;
+    GpioCtrlRegs.GPADIR.bit.GPIO31 = 1;
+    GpioCtrlRegs.GPBDIR.bit.GPIO34 = 1;
+    EDIS;
+}
+
+void EPwm_Config(void){
+    EALLOW;
+
+    // ---- EPWM3 (Master & Phase 1) - DOWN-COUNT ----
+    EPwm3Regs.TBPRD = TBPRD_VAL;
+    EPwm3Regs.TBCTR = TBPRD_VAL;
+    EPwm3Regs.TBCTL.bit.CTRMODE = TB_COUNT_DOWN;
+    EPwm3Regs.TBCTL.bit.PHSEN = TB_DISABLE;
+    EPwm3Regs.TBCTL.bit.PRDLD = TB_SHADOW;
+    EPwm3Regs.TBCTL.bit.CLKDIV = 1;
+    EPwm3Regs.TBCTL.bit.HSPCLKDIV = 1;
+
+    EPwm3Regs.CMPA.bit.CMPA = TBPRD_VAL;
+    EPwm3Regs.CMPCTL.bit.SHDWAMODE = CC_SHADOW;
+    EPwm3Regs.CMPCTL.bit.LOADAMODE = CC_CTR_ZERO;
+
+    EPwm3Regs.AQCTLA.bit.ZRO = AQ_SET;
+    EPwm3Regs.AQCTLA.bit.CAD = AQ_CLEAR;
+
+    EPwm3Regs.DBCTL.bit.OUT_MODE = DB_FULL_ENABLE;
+    EPwm3Regs.DBCTL.bit.POLSEL = DB_ACTV_HIC;
+    EPwm3Regs.DBRED.bit.DBRED = DEADBAND;
+    EPwm3Regs.DBFED.bit.DBFED = DEADBAND;
+
+    // --- STEP 5: ADC TRIGGER AT CMPB (DOWN-COUNT mode) ---
+    EPwm3Regs.ETSEL.bit.SOCAEN = 1;
+    EPwm3Regs.ETSEL.bit.SOCASEL = 7; // 7 = ET_CTRD_CMPB. Hardware pulse counting DOWN to CMPB
+    EPwm3Regs.ETPS.bit.SOCAPRD = 1;
+    EPwm3Regs.ETCLR.bit.SOCA = 1;
+
+    // ---- EPWM4 (Interleaved Phase 2) ----
+    EPwm4Regs.TBPRD = TBPRD_VAL;
+    EPwm4Regs.TBCTR = TBPRD_VAL / 2;
+    EPwm4Regs.TBCTL.bit.CTRMODE = TB_COUNT_DOWN;
+    EPwm4Regs.TBCTL.bit.PHSEN = TB_DISABLE;
+    EPwm4Regs.TBCTL.bit.PRDLD = TB_SHADOW;
+    EPwm4Regs.TBCTL.bit.CLKDIV = 1;
+    EPwm4Regs.TBCTL.bit.HSPCLKDIV = 1;
+
+    EPwm4Regs.CMPA.bit.CMPA = TBPRD_VAL;
+    EPwm4Regs.CMPCTL.bit.SHDWAMODE = CC_SHADOW;
+    EPwm4Regs.CMPCTL.bit.LOADAMODE = CC_CTR_ZERO;
+
+    EPwm4Regs.AQCTLA.bit.ZRO = AQ_SET;
+    EPwm4Regs.AQCTLA.bit.CAD = AQ_CLEAR;
+
+    EPwm4Regs.DBCTL.bit.OUT_MODE = DB_FULL_ENABLE;
+    EPwm4Regs.DBCTL.bit.POLSEL = DB_ACTV_HIC;
+    EPwm4Regs.DBRED.bit.DBRED = DEADBAND;
+    EPwm4Regs.DBFED.bit.DBFED = DEADBAND;
+
+    // ---- EPWM2 (SPWM Inverter) ----
+    EPwm2Regs.TBPRD = TBPRD_VAL;
+    EPwm2Regs.TBCTR = TBPRD_VAL;
+    EPwm2Regs.TBCTL.bit.CTRMODE = TB_COUNT_DOWN;
+    EPwm2Regs.TBCTL.bit.PHSEN = TB_DISABLE;
+    EPwm2Regs.TBCTL.bit.PRDLD = TB_SHADOW;
+    EPwm2Regs.TBCTL.bit.CLKDIV = 1;
+    EPwm2Regs.TBCTL.bit.HSPCLKDIV = 1;
+
+    EPwm2Regs.CMPA.bit.CMPA = TBPRD_VAL / 2;
+    EPwm2Regs.CMPCTL.bit.SHDWAMODE = CC_SHADOW;
+    EPwm2Regs.CMPCTL.bit.LOADAMODE = CC_CTR_ZERO;
+
+    EPwm2Regs.AQCTLA.bit.ZRO = AQ_SET;
+    EPwm2Regs.AQCTLA.bit.CAD = AQ_CLEAR;
+
+    EPwm2Regs.DBCTL.bit.OUT_MODE = DB_FULL_ENABLE;
+    EPwm2Regs.DBCTL.bit.POLSEL = DB_ACTV_HIC;
+    EPwm2Regs.DBRED.bit.DBRED = DEADBAND;
+    EPwm2Regs.DBFED.bit.DBFED = DEADBAND;
+
+    EDIS;
+}
+
+void InitDACs(void)
+{
+    EALLOW;
+    DacaRegs.DACCTL.bit.DACREFSEL = 1;
+    DacaRegs.DACCTL.bit.LOADMODE = 0;
+    DacaRegs.DACOUTEN.bit.DACOUTEN = 1;
+    DacaRegs.DACVALS.bit.DACVALS = 0;
+
+    DacbRegs.DACCTL.bit.DACREFSEL = 1;
+    DacbRegs.DACCTL.bit.LOADMODE = 0;
+    DacbRegs.DACOUTEN.bit.DACOUTEN = 1;
+    DacbRegs.DACVALS.bit.DACVALS = 0;
+
+    DELAY_US(10);
+    EDIS;
+}

@@ -1,0 +1,113 @@
+#include "F28x_Project.h"
+#include "boost_sim.h"
+
+// Set overcurrent threshold (rated normal current is ~2 A)
+int CURRENT_LIMIT = 2.0f;
+
+float r = 426.60f;
+int fault = 0;         // Fault latch flag (0 = Normal, 1 = Faulted)
+int manual_fault_clear = 0;   // Set to 1 manually in CCS to clear the fault
+
+Uint16 DAC_input = 0;
+
+void Gpio_select(void);
+void Initdaca(void);
+
+void main(void)
+{
+    InitSysCtrl();
+    InitPieCtrl();
+    InitPieVectTable();
+
+    // Map the ISR so the simulation math calculates
+    //EALLOW;
+  //  PieVectTable.EPWM1_INT = &cpu_epwm1_isr;
+   // EDIS;
+
+    Gpio_select();
+    DINT;
+
+   // PieCtrlRegs.PIEIER3.bit.INTx1 = 1;
+   // IER |= M_INT3;
+   // EINT;
+
+
+    Initdaca();
+
+    init_boost_defaults();
+    init_boost_pwm();
+
+    // Initial State: System Normal (Blue ON, Red OFF)
+    GpioDataRegs.GPASET.bit.GPIO31 = 1; // Blue LED D10 Off
+    GpioDataRegs.GPBSET.bit.GPIO34 = 1; // Red LED D19 OFF (Active LOW)
+
+    boost.Drive_en = 1;
+
+    while(1)
+    {
+        boost.R = r;
+        update_boost_state(); // essentially not required this as ISR of EPWM1 updates it
+
+        /*
+         * FIX 2: Scaling the DAC input.
+         * Why we can't write 2A directly: The DAC is 12-bit (0 to 4095) and outputs
+         * a physical voltage from 0V to 3.3V.
+         * If boost.Io is 2.0, DAC_input becomes 2.
+         * 2 / 4095 * 3.3V = 0.0016V (1.6 millivolts), which is invisible on an oscilloscope.
+         *
+         * By multiplying by 1000, 2.0A becomes 2000 DAC ticks.
+         * 2000 / 4095 * 3.3V = 1.61 Volts, which creates a clear waveform
+         * on the oscilloscope for your single-shot capture.
+         */
+        DAC_input = (Uint16)(boost.Io * 1000.0f);
+        DacaRegs.DACVALS.bit.DACVALS = DAC_input;
+
+        if(fault == 0)
+        {
+            if(boost.Io >= CURRENT_LIMIT)
+            {
+                fault = 1;                            // Latch the fault state
+                boost.Drive_en = 0;                   // 1. Turn off converter model
+                GpioDataRegs.GPBCLEAR.bit.GPIO34 = 1; // 2. Turn ON Red LED D9
+            }
+        }
+        // Fault Condition: Drive remains disabled until manual clearance
+        else
+        {
+            boost.Drive_en = 0;
+
+            // 3. Manual fault clearance logic
+            if(manual_fault_clear == 1)
+            {
+                fault = 0;                            // Unlatch fault state
+                boost.Drive_en = 1;                   // Re-enable converter drive
+                GpioDataRegs.GPBSET.bit.GPIO34 = 1;   // Turn OFF Red LED D9
+                manual_fault_clear = 0;               // Reset clear flag back to 0
+            }
+        }
+    }
+}
+
+void Gpio_select(void)
+{
+    EALLOW;
+    GpioCtrlRegs.GPAMUX2.bit.GPIO31 = 0; // GPIO31 as GPIO
+    GpioCtrlRegs.GPBMUX1.bit.GPIO34 = 0; // GPIO34 as GPIO
+    GpioCtrlRegs.GPADIR.bit.GPIO31 = 1;  // GPIO31 as Output (Blue LED D10)
+    GpioCtrlRegs.GPBDIR.bit.GPIO34 = 1;  // GPIO34 as Output (Red LED D9)
+    EDIS;
+}
+
+void Initdaca(void)
+{
+    EALLOW;
+
+    DacaRegs.DACCTL.bit.DACREFSEL = 1;  //select our value as ref not internal
+    DacaRegs.DACCTL.bit.LOADMODE = 0;  // use sysclk as updating to dcavala
+    DacaRegs.DACOUTEN.bit.DACOUTEN = 1;  //enabling dac
+    DacaRegs.DACVALS.bit.DACVALS = DAC_input;
+
+    DELAY_US(10);    // for internal ckt devices delay
+
+    EDIS;
+}

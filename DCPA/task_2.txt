@@ -1,0 +1,134 @@
+// Task_Timer - Task 2: Slew rate for DC Bus build up
+#include "F28x_Project.h"
+#include "boost_sim.h"
+
+// Function Prototypes
+void Gpio_select(void);
+void InitDACs(void); // New function to initialize DACA and DACB
+extern interrupt void cpu_timer0_isr(void);
+
+// Global variables
+float d = 0;                  // Duty cycle slew variable
+Uint16 DAC_Vo = 0;            // 12-bit register value for Output Voltage (DACA)
+Uint16 DAC_Duty = 0;          // 12-bit register value for Duty Cycle (DACB)
+
+void main(void){
+
+    InitSysCtrl();
+    Gpio_select();
+
+    DINT;
+    InitPieCtrl();
+    IER = 0x0000;
+    IFR = 0x0000;
+    InitPieVectTable();
+
+    EALLOW;
+    PieVectTable.TIMER0_INT = &cpu_timer0_isr; // Map Timer 0 ISR
+    EDIS;
+
+    InitCpuTimers();
+    // Configure Timer 0: 200 MHz CPU clock, 10 microsecond period (100 kHz)
+    ConfigCpuTimer(&CpuTimer0, 200, 10);
+    CpuTimer0Regs.TCR.all = 0x4000;
+
+    // Initialize both DACs so we can output Vo and Duty to the Oscilloscope
+    InitDACs();
+
+    IER |= M_INT1;                  // Enable CPU Interrupt Group 1 (Timer 0)
+    PieCtrlRegs.PIEIER1.bit.INTx7 = 1; // Enable Timer 0 interrupt at the PIE level
+    EINT;                           // Enable Global Interrupts (INTM)
+    ERTM;                           // Enable Global Real-time Interrupts (DBGM)
+
+    GpioDataRegs.GPASET.bit.GPIO31 = 1; // Turn OFF the Blue LED initially
+    GpioDataRegs.GPBSET.bit.GPIO34 = 1; // Turn OFF Red LED
+
+    init_boost_defaults();
+    init_boost_pwm();
+
+    boost.Drive_en = 0; // Enable the boost converter drive
+
+    while(1)
+    {
+        // 1. Pass the slewing duty cycle from the timer to the boost model
+        boost.d = d;
+
+        // 2. Compute the new state of the boost converter (Voltage, Current, etc.)
+        update_boost_state();
+
+        // 3. Output 'Vo' (Capacitor Voltage) to DACA
+        // SCALING: Assuming a target voltage of ~20V to 40V.
+        // Multiplying by 100 turns 20.0V into 2000 DAC ticks (~1.6V on the scope).
+        DAC_Vo = (Uint16)(boost.Vc * 5.0f);
+        if(DAC_Vo > 4095) DAC_Vo = 4095; // Prevent overflow
+        DacaRegs.DACVALS.bit.DACVALS = DAC_Vo;
+
+        // 4. Output 'Duty' variation to DACB
+        // SCALING: Duty cycle goes from 0.0 to 0.5.
+        // Multiplying by 4000 turns 0.5 duty into 2000 DAC ticks (~1.6V on the scope).
+        DAC_Duty = (Uint16)(boost.d * 4000.0f);
+        if(DAC_Duty > 4095) DAC_Duty = 4095; // Prevent overflow
+        DacbRegs.DACVALS.bit.DACVALS = DAC_Duty;
+    }
+}
+
+// Function to configure GPIO pins
+void Gpio_select(void){
+    EALLOW;
+    GpioCtrlRegs.GPAMUX2.bit.GPIO31 = 0; // Blue LED
+    GpioCtrlRegs.GPADIR.bit.GPIO31 = 1;
+    GpioCtrlRegs.GPBMUX1.bit.GPIO34 = 0; // Red LED
+    GpioCtrlRegs.GPBDIR.bit.GPIO34 = 1;
+    EDIS;
+}
+
+// Function to Initialize DACA (for Voltage) and DACB (for Duty Cycle)
+void InitDACs(void)
+{
+    EALLOW;
+
+    // Setup DACA (For Vo transient)
+    DacaRegs.DACCTL.bit.DACREFSEL = 1;  // Use ADC VREF
+    DacaRegs.DACCTL.bit.LOADMODE = 0;   // Load on SYSCLK
+    DacaRegs.DACOUTEN.bit.DACOUTEN = 1; // Enable DACA output
+    DacaRegs.DACVALS.bit.DACVALS = 0;   // Initialize to 0V
+
+    // Setup DACB (For Duty variation)
+    DacbRegs.DACCTL.bit.DACREFSEL = 1;  // Use ADC VREF
+    DacbRegs.DACCTL.bit.LOADMODE = 0;   // Load on SYSCLK
+    DacbRegs.DACOUTEN.bit.DACOUTEN = 1; // Enable DACB output
+    DacbRegs.DACVALS.bit.DACVALS = 0;   // Initialize to 0V
+
+    DELAY_US(10); // Delay for internal DAC circuitry to power up
+    EDIS;
+}
+
+// Timer 0 Interrupt Service Routine (Runs every 10 microseconds / at 100 kHz)
+extern interrupt void cpu_timer0_isr (void)
+{
+    // Check if the drive is enabled before ramping up the duty cycle
+    if(boost.Drive_en == 1)
+    {
+        // SLEW RATE LOGIC: Increment duty slowly over time.
+        // At +0.005 every 10us, it will reach 0.5 in exactly 1 millisecond.
+        if(d < 0.5f)
+        {
+            d = d + 0.005f;
+        }
+        else
+        {
+            // Lock at 0.5 (50% target duty) for the steady-state DC Bus buildup
+            d = 0.5f;
+
+            // Turn ON the Blue LED to indicate steady-state target is reached
+            GpioDataRegs.GPACLEAR.bit.GPIO31 = 1;
+        }
+    }
+    else
+    {
+        d = 0.0f; // Reset duty cycle if drive is disabled
+    }
+
+    // Acknowledge the interrupt so the PIE can receive more interrupts from Group 1
+    PieCtrlRegs.PIEACK.all = PIEACK_GROUP1;
+}

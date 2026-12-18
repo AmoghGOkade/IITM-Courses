@@ -1,0 +1,280 @@
+// Task4_Interleaved - Complete Code with Single-Shot Fix
+#include "F28x_Project.h"
+#include "boost_sim.h"              // Boost converter model (boost.d, boost.D, boost.Drive_en, etc.)
+#include <math.h>                   // sinf() for the SPWM reference
+
+void InitDACs(void);
+void Gpio_select(void);             // Prototype for GPIO configuration function
+void EPwm_Config(void);             // Prototype for EPWM2 / EPWM3 / EPWM4 configuration function
+extern interrupt void cpu_epwm1_isr(void); // ISR from boost_sim.obj - runs the model every 10 us
+interrupt void cpu_epwm3_isr(void); // ISR that ramps the duty, updates boost PWM and the SPWM compare values
+
+#define SWITCHING_FREQ_KHZ  100     // <-- CHANGE THIS to set a new switching frequency (in kHz)
+#define DEADTIME_NS         40      // <-- CHANGE THIS to set a new dead time (in ns)
+#define OUTPUT_FREQ_HZ      50.0f   // <-- Fundamental frequency of the inverter output (Hz)
+#define MOD_INDEX           0.85f   // <-- Modulation index of the SPWM
+#define TWO_PI              6.28318530f
+
+#define TBCLK_HZ    25000000UL
+#define TBPRD_VAL   ((Uint16)(TBCLK_HZ / (SWITCHING_FREQ_KHZ * 1000UL)) - 1)
+
+// Dead-band counter also runs at TBCLK = 25 MHz -> 1 tick = 1/25MHz = 40 ns.
+// ticks = DEADTIME_NS / 40ns  ==  DEADTIME_NS * (TBCLK_HZ/1e6) / 1000
+#define DEADBAND    ((Uint16)((DEADTIME_NS * (TBCLK_HZ / 1000000UL)) / 1000UL))
+
+// Duty ramps 0 -> 0.5 over 1 ms regardless of switching frequency: the
+// number of EPWM3 interrupts (1 per switching period) that fit in 1 ms is
+// SWITCHING_FREQ_KHZ (e.g. 100 ticks at 100 kHz), so the per-tick step is:
+#define D_STEP      (0.5f / SWITCHING_FREQ_KHZ)
+
+// Angle step of the 50 Hz sine per ISR call (one call per switching period):
+//   delta_theta = 2*pi*f_out / f_sw
+#define DELTA_THETA (TWO_PI * OUTPUT_FREQ_HZ / (SWITCHING_FREQ_KHZ * 1000.0f))
+
+float theta = 0.0f;                 // Angle of the sine reference (0 to 2*pi)
+Uint16 spwm_on = 0;                 // 0 = boost start-up ramp running, 1 = SPWM running
+Uint16 DAC_Vo = 0;                  // 12-bit register value for Output Voltage (DACA)
+Uint16 DAC_Duty = 0;                // 12-bit register value for Duty Cycle (DACB)
+
+void main(void){
+
+    InitSysCtrl();                  // Initializes system control: PLL, WatchDog, and Peripheral Clocks
+    Gpio_select();                  // Configures the GPIO pins for EPWM2A/B, EPWM3A/B and EPWM4A/B
+
+    DINT;                           // Disable global CPU interrupts
+    InitPieCtrl();                  // Initialize the PIE (Peripheral Interrupt Expansion) control registers
+    IER = 0x0000;                   // Clear all CPU Interrupt Enable Registers
+    IFR = 0x0000;                   // Clear all CPU Interrupt Flag Registers
+    InitPieVectTable();             // Initialize the PIE vector table with default safe ISR pointers
+
+    EALLOW;                         // Unlock protected hardware registers
+    //PieVectTable.EPWM1_INT = &cpu_epwm1_isr; // Model-update ISR, supplied in boost_sim.obj
+    PieVectTable.EPWM3_INT = &cpu_epwm3_isr; // Our duty ramp / PWM compare update ISR
+    EDIS;                           // Lock protected hardware registers
+
+    init_boost_defaults();          // Initialize the boost converter model defaults
+    //boost.d = 0.0f;                 // Start the duty command at 0
+//    boost.Drive_en = 0;             // START DISABLED (Crucial for single-shot triggering in CCS)
+
+    EALLOW;
+    CpuSysRegs.PCLKCR0.bit.TBCLKSYNC = 0; // Stop all ePWM time-base clocks before configuring them
+    EDIS;
+
+    init_boost_pwm();               // Sets up EPWM1 as the 10 us sampling clock for the boost model
+    EPwm_Config();                  // Configure EPWM3 (Boost-1), EPWM4 (Boost-2) and EPWM2 (inverter)
+    InitDACs();                     // Initialize DACA and DACB
+
+    EALLOW;
+    CpuSysRegs.PCLKCR0.bit.TBCLKSYNC = 1; // Release all ePWM time-base clocks at the same instant
+    EDIS;
+
+    // PieCtrlRegs.PIEIER3.bit.INTx1 = 1; // Enable EPWM1 interrupt at the PIE level (boost model update)
+    PieCtrlRegs.PIEIER3.bit.INTx3 = 1; // Enable EPWM3 interrupt at the PIE level (duty ramp/PWM update)
+    IER |= M_INT3;                  // Enable CPU Interrupt Group 3 (which handles EPWM1/2/3)
+    EINT;                           // Enable Global Interrupts (INTM)
+    ERTM;                           // Enable Global Real-time Interrupts (DBGM)
+
+    while(1){
+        // Everything timing-critical is handled inside the two ISRs.
+        // 2. Compute the new state of the boost converter (Voltage, Current, etc.)
+        update_boost_state();
+
+        // 3. Output 'Vo' (Capacitor Voltage) to DACA
+        // SCALING: Multiplying by 5.0 turns 400.0V into 2000 DAC ticks (~1.61V on the scope).
+        DAC_Vo = (Uint16)(boost.Vc * 5.0f);
+        if(DAC_Vo > 4095) DAC_Vo = 4095; // Prevent overflow
+        DacaRegs.DACVALS.bit.DACVALS = DAC_Vo;
+
+        // 4. Output 'Duty' variation to DACB
+        // SCALING: Duty cycle goes from 0.0 to 0.5.
+        // Multiplying by 4000 turns 0.5 duty into 2000 DAC ticks (~1.61V on the scope).
+        DAC_Duty = (Uint16)(boost.d * 4000.0f);
+        if(DAC_Duty > 4095) DAC_Duty = 4095; // Prevent overflow
+        DacbRegs.DACVALS.bit.DACVALS = DAC_Duty;
+    }
+}
+
+// Function to configure GPIO pins for EPWM3A/B (Boost-1), EPWM4A/B (Boost-2) and EPWM2A/B (inverter)
+void Gpio_select(void){
+    EALLOW;                             // Unlock protected registers
+    GpioCtrlRegs.GPAMUX1.bit.GPIO4 = 1; // EPWM3A -> S2
+    GpioCtrlRegs.GPAMUX1.bit.GPIO5 = 1; // EPWM3B -> S1
+    GpioCtrlRegs.GPAMUX1.bit.GPIO6 = 1; // EPWM4A -> S4
+    GpioCtrlRegs.GPAMUX1.bit.GPIO7 = 1; // EPWM4B -> S3
+
+    // EPWM2A/B (GPIO2/GPIO3) stay plain GPIO outputs driven LOW until the boost
+    // ramp is finished, so the inverter does not switch before Vdc is built.
+    // They are switched over to EPWM2A/B inside the ISR once the duty reaches 0.5.
+    GpioCtrlRegs.GPAMUX1.bit.GPIO2 = 0; // GPIO2 as general purpose I/O
+    GpioCtrlRegs.GPAMUX1.bit.GPIO3 = 0; // GPIO3 as general purpose I/O
+    GpioCtrlRegs.GPADIR.bit.GPIO2 = 1;  // GPIO2 output
+    GpioCtrlRegs.GPADIR.bit.GPIO3 = 1;  // GPIO3 output
+    GpioDataRegs.GPACLEAR.bit.GPIO2 = 1; // Drive GPIO2 low
+    GpioDataRegs.GPACLEAR.bit.GPIO3 = 1; // Drive GPIO3 low
+    EDIS;                               // Lock protected registers
+}
+
+// Function to configure EPWM3, EPWM4 (interleaved), and EPWM2 (SPWM inverter)
+void EPwm_Config(void){
+    EALLOW;
+
+    // ---- EPWM3 (Boost-1), phase = 0 ----
+    EPwm3Regs.TBPRD = TBPRD_VAL;             // Sets the switching period for 100 kHz
+    EPwm3Regs.TBCTR = TBPRD_VAL;             // Counter starts at the top (phase = 0)
+    EPwm3Regs.TBCTL.bit.CTRMODE = TB_COUNT_DOWN; // Down count mode, as required
+    EPwm3Regs.TBCTL.bit.PHSEN = TB_DISABLE;  // Phase offset is preset directly in TBCTR instead
+    EPwm3Regs.TBCTL.bit.PRDLD = TB_SHADOW;
+    EPwm3Regs.TBCTL.bit.CLKDIV = 1;
+    EPwm3Regs.TBCTL.bit.HSPCLKDIV = 1;
+
+    EPwm3Regs.CMPA.bit.CMPA = TBPRD_VAL;     // Duty = 0 initially
+    EPwm3Regs.CMPCTL.bit.SHDWAMODE = CC_SHADOW;
+    EPwm3Regs.CMPCTL.bit.LOADAMODE = CC_CTR_ZERO;
+
+    EPwm3Regs.AQCTLA.bit.ZRO = AQ_SET;       // Counter = 0 (reload point) -> EPWM3A high
+    EPwm3Regs.AQCTLA.bit.CAD = AQ_CLEAR;     // Counter = CMPA on the down count -> EPWM3A low
+
+    EPwm3Regs.DBCTL.bit.OUT_MODE = DB_FULL_ENABLE; // Dead-band both outputs
+    EPwm3Regs.DBCTL.bit.POLSEL = DB_ACTV_HIC;      // EPWM3B = active-high complement of EPWM3A
+    EPwm3Regs.DBRED.bit.DBRED = DEADBAND;
+    EPwm3Regs.DBFED.bit.DBFED = DEADBAND;
+
+    EPwm3Regs.ETSEL.bit.INTSEL = ET_CTR_ZERO; // EPWM3 interrupts the CPU every time CTR = 0
+    EPwm3Regs.ETSEL.bit.INTEN = 1;
+    EPwm3Regs.ETPS.bit.INTPRD = ET_1ST; // fire on every single occurrence
+
+    // ---- EPWM4 (Boost-2), phase = Ts/2 (interleaved) ----
+    EPwm4Regs.TBPRD = TBPRD_VAL;             // Same switching period
+    EPwm4Regs.TBCTR = TBPRD_VAL / 2;         // Counter preset half a period ahead of EPWM3 (180 deg phase shift)
+    EPwm4Regs.TBCTL.bit.CTRMODE = TB_COUNT_DOWN;
+    EPwm4Regs.TBCTL.bit.PHSEN = TB_DISABLE;
+    EPwm4Regs.TBCTL.bit.PRDLD = TB_SHADOW;
+    EPwm4Regs.TBCTL.bit.CLKDIV = 1;
+    EPwm4Regs.TBCTL.bit.HSPCLKDIV = 1;
+
+    EPwm4Regs.CMPA.bit.CMPA = TBPRD_VAL;
+    EPwm4Regs.CMPCTL.bit.SHDWAMODE = CC_SHADOW;
+    EPwm4Regs.CMPCTL.bit.LOADAMODE = CC_CTR_ZERO;
+
+    EPwm4Regs.AQCTLA.bit.ZRO = AQ_SET;
+    EPwm4Regs.AQCTLA.bit.CAD = AQ_CLEAR;
+
+    EPwm4Regs.DBCTL.bit.OUT_MODE = DB_FULL_ENABLE;
+    EPwm4Regs.DBCTL.bit.POLSEL = DB_ACTV_HIC;
+    EPwm4Regs.DBRED.bit.DBRED = DEADBAND;
+    EPwm4Regs.DBFED.bit.DBFED = DEADBAND;
+
+    // ---- EPWM2 (single phase inverter), same frequency and down count mode ----
+    EPwm2Regs.TBPRD = TBPRD_VAL;
+    EPwm2Regs.TBCTR = TBPRD_VAL;
+    EPwm2Regs.TBCTL.bit.CTRMODE = TB_COUNT_DOWN;
+    EPwm2Regs.TBCTL.bit.PHSEN = TB_DISABLE;
+    EPwm2Regs.TBCTL.bit.PRDLD = TB_SHADOW;
+    EPwm2Regs.TBCTL.bit.CLKDIV = 1;
+    EPwm2Regs.TBCTL.bit.HSPCLKDIV = 1;
+
+    EPwm2Regs.CMPA.bit.CMPA = TBPRD_VAL / 2; // 50 % duty to start with (sine = 0)
+    EPwm2Regs.CMPCTL.bit.SHDWAMODE = CC_SHADOW;
+    EPwm2Regs.CMPCTL.bit.LOADAMODE = CC_CTR_ZERO;
+
+    EPwm2Regs.AQCTLA.bit.ZRO = AQ_SET;       // Counter = 0 (reload point) -> EPWM2A high
+    EPwm2Regs.AQCTLA.bit.CAD = AQ_CLEAR;     // Counter = CMPA on the down count -> EPWM2A low
+
+    EPwm2Regs.DBCTL.bit.OUT_MODE = DB_FULL_ENABLE;
+    EPwm2Regs.DBCTL.bit.POLSEL = DB_ACTV_HIC;
+    EPwm2Regs.DBRED.bit.DBRED = DEADBAND;
+    EPwm2Regs.DBFED.bit.DBFED = DEADBAND;
+
+    EDIS;
+}
+
+// EPWM3 zero-event ISR (runs every switching period, 10 us / 100 kHz)
+interrupt void cpu_epwm3_isr(void)
+{
+    Uint16 cmp;
+    Uint16 cmp2;
+    float sine;
+
+    if (boost.Drive_en == 1)
+    {
+        if (spwm_on == 0)
+        {
+            boost.d = boost.d + D_STEP;       // Constant slew rate: reaches 0.5 duty in 1 ms at any frequency
+
+            if (boost.d >= 0.5f)
+            {
+                boost.d = 0.5f;               // Cap the ramp at the final duty
+                spwm_on = 1;                  // Ramp finished -> start the SPWM from the next call
+
+                EALLOW;
+                GpioCtrlRegs.GPAMUX1.bit.GPIO2 = 1; // Connect GPIO2 to EPWM2A
+                GpioCtrlRegs.GPAMUX1.bit.GPIO3 = 1; // Connect GPIO3 to EPWM2B
+                EDIS;
+            }
+        }
+
+        // Convert the model's effective duty (boost.D) into a down-count CMPA value
+        cmp = (Uint16) (TBPRD_VAL * (1.0f - boost.D));
+        EPwm3Regs.CMPA.bit.CMPA = cmp;
+        EPwm4Regs.CMPA.bit.CMPA = cmp;
+
+        if (spwm_on == 1)
+        {
+            // Bipolar SPWM: duty of EPWM2A = 0.5 + 0.5*m*sin(theta), EPWM2B is its complement.
+            sine = MOD_INDEX * sinf(theta);
+            cmp2 = (Uint16) (TBPRD_VAL * (0.5f + 0.5f * sine));
+
+            EPwm2Regs.CMPA.bit.CMPA = cmp2;
+
+            theta = theta + DELTA_THETA;      // Move the sine reference forward by one step
+            if (theta >= TWO_PI)
+            {
+                theta = theta - TWO_PI;       // Wrap around after one full 50 Hz cycle
+            }
+        }
+    }
+    else
+    {
+        // BUG FIX: When drive is disabled, explicitly reset all start-up states.
+        // This ensures the duty cycle on the DAC drops back to 0 so the scope can
+        // properly catch the rising edge when you re-enable it for the Single Shot.
+        boost.d = 0.0f;
+        spwm_on = 0;
+        theta = 0.0f;
+
+        // Force the Boost PWM pins to zero duty
+        EPwm3Regs.CMPA.bit.CMPA = TBPRD_VAL;
+        EPwm4Regs.CMPA.bit.CMPA = TBPRD_VAL;
+
+        // Disconnect the Inverter PWM pins so they stay LOW
+        EALLOW;
+        GpioCtrlRegs.GPAMUX1.bit.GPIO2 = 0; // Disconnect GPIO2
+        GpioCtrlRegs.GPAMUX1.bit.GPIO3 = 0; // Disconnect GPIO3
+        GpioDataRegs.GPACLEAR.bit.GPIO2 = 1; // Drive low
+        GpioDataRegs.GPACLEAR.bit.GPIO3 = 1; // Drive low
+        EDIS;
+    }
+
+    EPwm3Regs.ETCLR.bit.INT = 1;      // Clear the EPWM3 interrupt flag
+    PieCtrlRegs.PIEACK.all = PIEACK_GROUP3; // Acknowledge the interrupt so PIE Group 3 can fire again
+}
+
+void InitDACs(void)
+{
+    EALLOW;
+
+    // Setup DACA (For Vo transient)
+    DacaRegs.DACCTL.bit.DACREFSEL = 1;  // Use ADC VREF
+    DacaRegs.DACCTL.bit.LOADMODE = 0;   // Load on SYSCLK
+    DacaRegs.DACOUTEN.bit.DACOUTEN = 1; // Enable DACA output
+    DacaRegs.DACVALS.bit.DACVALS = 0;   // Initialize to 0V
+
+    // Setup DACB (For Duty variation)
+    DacbRegs.DACCTL.bit.DACREFSEL = 1;  // Use ADC VREF
+    DacbRegs.DACCTL.bit.LOADMODE = 0;   // Load on SYSCLK
+    DacbRegs.DACOUTEN.bit.DACOUTEN = 1; // Enable DACB output
+    DacbRegs.DACVALS.bit.DACVALS = 0;   // Initialize to 0V
+
+    DELAY_US(10); // Delay for internal DAC circuitry to power up
+    EDIS;
+}
