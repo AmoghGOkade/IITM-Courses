@@ -1,0 +1,27 @@
+﻿Ass 5 (inverting gm-c Miller opamp with gain=8)
+* We were given all Rs, Cs, W3dB and Wp2. We were asked to find gm1 (wu=gm1/(k+1)Cc) and gm2 (Wu,loop of 2nd stage = Wp2).
+* Then, we were asked to simulate - LG (and phase margin), CLG, step response (time constant = W3dB), o/p and i/p referred noise and to print noise contribution (Ri was 80%, Rf was 10% and gm1 was 10%).
+* Opamp had open loop gain of ~50dB = 316 (~2^8 - get good at linear <-> dB conversions)
+* Q2 was to put the same opamp in unity feedback and simulate with Rz in series with Cc, VCVS isolating Cc, CCCS copying Cc’s current back to the 1st stage to find the best phase margin.
+
+
+Ass 7 (nmos input pair telescopic cascode Miller opamp)
+* For VDD=1.8, we were asked to use Vdsat=0.25 for 2nd stage, M0 and M00; 0.15 for all other MOSFETs. Even L was fixed for all MOSFETs. Other opamp params were same as ass 5.
+* Since Vdsat1 was fixed, we could find the Id (and thus W) for gm1. For the (just) fixed Id and fixed Vdsat2, we can find W2. Take the same widths for the cascode MOSFETs. The bias voltages were also deterministic, since we were given (for VCM=0.9) - set VBnc and VBpc such that VDSn, VSDp are 50mv above their Vdsat’s.
+* For the 2nd stage - We know gm2 and Vdsat2p, so we know Id2 and W2p. Since we know the Id in the 1st and 2nd stages, we know W0 and W2n (because Vdsat’s are fixed). Since m00=2 and since we know Vdsat00, we can fix W00 and Ib00 together.
+* Plotted LG, CLG, CL DC transfer characteristics (Vo=-k*vi), small signal step response, large signal step response (output step is large, input step is still small signal - but don’t mention this - I don’t fully know how output will be if input is outside swing limit), output noise, input noise, noise contribution (Rin was 50%, Rf 6%, gm1 40% - 22% from flicker noise of Mns, 4% each from thermal noise of Mns, Mps), HD3 (3rd harmonic amplitude/fundamental at the o/p when a sinusoid of WBW/4 is applied at the i/p; used dft function in calculator), Slew rate (applied a large i/p step from Vcm to Vcm+Vstep such that current was completely switched to one side - read up further).
+
+
+Ass 9 (nmos input pair differential telescopic cascoded opamp with 2 CMFBs)
+* All transistors that are common have same dimensions and currents. For the pmos load, the bias is derived from some external MOSFET.
+* The CMFB1’s M0x has same dimensions as M0. M3x and M4x are replicas of the 2nd stage pMOSs (same unit W/L and Vdsat, but different m). Since current is (just) fixed and Vdsat is fixed (same as M2p), we can find m. 
+   * Since the gates of M3x,4x connect to the gates of the 2nd stage pMOSs, their voltages were made to be the same. Because the 1st stage output is biased at the CMFB1 gate, and the CMFB branch has the same tail current density as the 2nd stage, the pMOS of the 2nd stage should have the same gate voltage as the CMFB1 pMOSs.
+* CMFB2 is similar to biasing using checking at drain and setting gate using opamp (with the input being the average of the 2 drains).
+   * Opamp is single stage pMOS i/p pair (because the o/p is biased at a low voltage - the 2nd stage nMOS’s gate) opamp with input (-) as VCM. The tail current was set to the 1st stage’s current by mirroring from the MOSFET that set the 1st stage’s pMOSs’ bias. I have no idea how I sized the opamp’s other MOSFETs.
+   * In a single-ended opamp, the 1st stage output bias was set by tweaking the gate of the 2nd stage pMOS. But in a diff opamp, since the 2nd stage pMOS’s gate is set by CMFB1, the output (2nd stage’s) is biased by tweaking the 2nd stage nMOSs’ gates.
+   * Basically, before, the current in the 2nd branch was fixed by the nMOS and the pMOS gate would make sure to carry that much. Now, it is fixed by the pMOS (through the gate voltage set by CMFB1, so basically by M0x) and the nMOS gate makes sure to carry that much.
+   * When setting the Ccm of CMFB2, we set it such that a step in Vcm from VDD/2 to VDD/2 + 50mv has less than some amount of ringing. Or we can see the LG graphs.
+* When testing part by part, we bias the points which are to be biased with the CMFB using a voltage source. If everything is correct, there should be negligible current through the voltage source.
+   * Also, before connecting the 2nd stage, the 1st stage output should be confirmed to have a voltage that suits the 2nd stage’s pMOS to hold the same current (for the same dimensions) as the single-ended case.
+* The basic things were common as single-ended (except the input and output being differential). Different things were - 
+   * Loop gain of CMFB2 and transient of CMFB2 when VCM was changed.

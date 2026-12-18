@@ -1,0 +1,24 @@
+﻿7 segment display
+* Huh, it is just 7 LEDs with a common anode (+) at VDD.
+* Each of the 7 cathode connections can either be made high or low depending on the input 4-bit BCD code (using K-map + logic gates or truth table + 7 4:1 MUXs).
+* Just make sure to use resistors for the LEDs.
+* Huh, we used active low for the LEDs (anode connected to VDD instead of cathode to GND) because TTL gates can sink more current than they can source.
+
+
+Binary to BCD converter (0-15)
+* Huh, 10 in BCD is 1 0000. This makes it such that for 0-9, binary=BCD and for >=10, the 1st bit can directly be connected to the 2nd display and the other bits directly to the 1st display.
+* Implemented as - If <10, BCD=binary. Else, BCD=binary+6. Use a 4-bit comparator for checking num > 1001 and feed the 4-bit adder with 0 Vo Vo 0 as the 2nd input (0000 or 0110).
+* We used a BCD to 7 segment decoder (74LS47) instead of doing the logic ourselves.
+
+
+I think we did some cooked stuff (Fig 2.) using 4 MUXs (74LS157) to control 2 7 segment displays with only 1 driver (instead of 2 BCD to 7 segment decoders), but I can put lite while telling in interview.
+
+
+Final integration
+* CLK was generated using timer 555.
+   * Why not function generator? Because it is too costly and we cannot put it in traffic light.
+   * CLK frequency and duty is decided by the external resistors and capacitor we connect (see document).
+   * Read up more about timer 555 to flex - I also think that they will ask for the mechanism by which it generates pulses.
+* The (4 bit) binary counter that was converted to BCD was generated using 74LS163 (4-bit binary counter).
+   * Read the datasheet of the IC for more info to flex.
+   * The document says that we used 2 of these counters, but I am not sure why that would be true.

@@ -1,0 +1,62 @@
+﻿DDP is on log amps.
+* Log amp’s output is proportional to the log of the input.
+* Used to 
+   * Compress signals over several orders of magnitude into a linear DC voltage.
+   * Can convert analog multiplication into addition by adding the log of 2 voltages and using an antilog amplifier (maybe pack this use).
+   * RSSI - 
+      * When we move away and from cell towers, the input signal varies. If the gain of the VGA is constant, the signal received by the ADC would also vary - bad because it would saturate the ADC for large signal strength and would go below the noise floor for low signal strengths. In older analog radios, the volume was dictated by signal strength and we would not want to hear varying volume based on the input signal strength.
+      * So, the RSSI detects the VGA output - if the RSSI o/p is lower than the reference value, it increases the VGA gain; else decreases it using a -ve feedback loop.
+* It is a cascade of linear amplifiers with rectifiers to give a DC proportional to the amplitude; summing these linear output voltages gives a logarithmic output.
+  
+
+   * Fig shows how summing exponential graphs gives a kind of linear graph in the log scale. In actual MOSFETs, the transition from exponential to limited will not be so sharp - so graph will look smoother.
+
+
+My log amp (using inverters instead of both an amplifier and a rectifier)  
+* But my graph doesn’t sum each stage’s output - it just sums each stage’s supply currents.
+* The supply current is max when there is not input - when all amplifiers are biased at the self-bias voltage.
+* Any input above or below the self bias voltage reduces the supply current, till it hits 0 below the threshold voltage of the MOSFETs.
+* It also doesn’t need a rectifier, because the supply current is anyways DC and it can be easily summed using KCL - so no need for a rectifier to convert any AC to DC.
+
+
+Why the triode resistance MOSFETs are there
+* Explain that gain needed to be reduced (because LCE was very high). This couldn’t be done just by changing inverter params (L was already at minimum) - the gain needed to be reduced by a lot.
+* The thought process was - I will add a 1/gm inverter, so gain will be gm1/gm2.
+* Another added advantage - gain variation over PVT is less. Because, it gm is high in some corner, gain would increase. But now, even gm2 will be higher, so gain would change less. Why gain variation is a problem - huge DR variations for huge gain variation between corners and huge LCE variations also.
+* But, this had some problems - the sinusoidal characteristic was not held. Show expected graph of Isup vs Vin (for no saturation and complete saturation). Then tell that for some corners, this was not the case - just draw that current randomly went up slightly or something. Say that I am unsure about the reason - haven’t investigated yet.
+* So, sir thought - gds,tri (@ Vds=0) = gm.sat. So sir just put 2 triode MOSFETs. This had both good gain reduction and good gain variation.
+
+
+AC coupling and offset cancellation loop
+* AC coupling is a high pass filter. Say that Rin is Rb/(A^n+1). Just tell that you will explain Rb later. So, cannot operate at incredibly low freqs.
+* Say that if there is a slight DC offset at the 1st amplifier, it will have saturated the last stage even for 0 i/p. So, we need to make sure that there is as little error as possible in the self bias voltage.
+* Flex that the DC gain is high (A^n) by removing cap. and cutting loop at o/p.
+* Explain that Rb needs to be high, because the low pass filter needs to pass only DC. Give the 2nd explanation based on the LG stability using the Ao/(Wp+S) for the inverters depending on the situation.
+
+
+Normalization mechanism
+* Explain (using only 2 corners) how the overall RSSI varies across corners. If they ask what the gain variation reduction was, tell them that that was for making the LCEs similar (without that, ss0 would have had 2dB LCE while ff0 has 0.5dB instead of 1dB and 0.5dB and the DR would have especially been wildly different).
+* To make them equal, we do o/p = (IDC-Isup)/(IDC-Ical).
+* Basically, if Isup,max (=IDC) is higher, it means slope is higher => IDC-Ical is also higher. So basically, we divide the graph having the higher Isup by a higher value and a lower Isup by a lower value - so they come closer to each other.
+* How to implement the subtraction - mirror using an nMOS for subtraction and a pMOS for addition.
+* How to implement the division - If Rx is changed such that Ideno*Rx = Vref, Vout = Inum*Rx = Inum/Ideno * Vref. Flex the VCR with the bank as Rx even though I might not use it.
+
+
+Noise limitations and scaling
+* What stops me from putting as many stages as I want to increase DR - noise limits all stages beyond a stage.
+* Noise is mostly due to the 1st stage - because i/p referred noise of the 1st stage would have already limited the last stage (because it has Ax more gain) before the 2nd stage’s noise even starts acting.
+* Can scale the 1st stage up to reduce noise
+
+
+Limitations on the higher side and attenuator
+* After some input, even the 1st stages current is 0 - this is what limits the DR on the high side
+* If we step the signal down by Ax and put a stage, it can give o/p even for larger Vins. How many attenuator stages possible? Till the input breaks down the 1st amplifier stage.
+* Problems of resistive attenuator - reduces the DCLG of the offset cancellation loop - offsets could saturate the last stage more than before.
+* Ratt comes in parallel with Rb/A^n and increases the high pass corner.
+* High Ratt can solve these problems - but it decreases the BW of the attenuator stage (don’t mention it until you figure out the intuition for why)
+
+
+Problems faced/ other facts
+* Adding the LDO made it unstable - cannot predict using AC LG simulations of the LDO or the offset cancellation loop “is what sir said”, because they are both coupled. Used multiple LDOs, so that each can handle lower currents - made it stable.
+* Mismatch Monte Carlo gave bad LCE because the LDOs had bad mismatch (in the supply voltages) because I am not able to simulate well for higher Lopamp (don’t tell this).
+* Used 4 layers in the layout - top is pMOS load, then pMOS main, then nMOS main and nMOS load. Used diffusion sharing with dummies to break the sharing wherever needed.

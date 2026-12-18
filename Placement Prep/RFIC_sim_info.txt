@@ -1,0 +1,70 @@
+﻿LNA (differential)
+* Specs - 
+   * F0 = 3.5GHz. BW = 100MHz (from 3.45G to 3.55GHz).
+   * Gain = 20dB, flatness = 1dB over BW.
+   * S11 < -10dB, NF < 2dB, IIP3 > -10dBm.
+   * Q=50 for gate inductor, Q=20 for other inductors (R comes in parallel).
+* Used balun at i/p (Zin=Zout=50) and VCVS at o/p, ports at i/p and o/p.
+* Sp analysis needs the port names (ports set to i/p type DC). Freq. was swept from here only. S11 dB20 can be plotted directly using main form.
+   * Input matching can be found using SP only, in main form, Zm and Zm1 is an option (apparently Z11 is not correct for 2 port simulations - Zm1 is only correct).
+   * NF can be plotted using SP - in main form, under SP, many options are there, out of which NF is one.
+   * Gain can be plotted using AC or S21 only.
+* For P1dB, the i/p port has to be set to i/p type sine and given a frequency and name, with amplitude prf. In HB analysis, this prf can be swept appropriately. In main form, compression point is an option and the o/p port has to be clicked on.
+   * For IIP3, the port needs to have 2 sines of freq. Frf and frf+1MHz, both with power prf. In main form, IPN curves have a dropdown box that has IIP3 and the 1st and 3rd order harmonics can be selected.
+* Read procedure (yap) from report.
+* Theory - NF, Gain (Q*gm*Rd) get better with increase in Wt, Rd. IIP3 gets better by burning more current (having a high Vdsat).
+
+
+Gilbert Cell Mixer (fully differential, double balanced)
+* Specs -
+   * FLO=3.5G, frf = 3.45 to 3.55GHz
+   * BW = 10MHz (frf occupies fLO+-10MHz)
+   * Gain > 20dB, max. droop at 10MHz is 1dB.
+   * SSB NF < 12dB
+   * IIP2 > 20dBm (0.5% mismatch between the 2 devices in the differential halves), IIP3 > -5dBm
+   * No gain expansion. If CMFB opamp used, use VCVS with gain 100.
+* Used balun at i/p and 2 VCVSs at o/ps (cos and sine). 3 ports for the i/p and 2 o/ps. 
+   * 1 port each (source type pulse) for I,Q for generating VLO pulses and VLO - VLO pulses.
+   * i/p port was DC (with AC magnitude 1V) for small signal analyses and sine (with frf1 and frf2 having prf) for large signal (IIP2,3) simulations.
+* DC analysis - Remove the square LO pulses, connect 1 to VLO and 1 to 0 and do DC.
+* Tran - only for debugging (DC also)
+* HB - HB is basically like a DC simulation for oscillating systems.
+   * Gain (i/p port DC) - Single tone HB and HBAC (what is sidebands selection criteria?). In main form -> HBAC, we can plot voltage -> sideband -> dB20.
+   * NF (i/p port DC) - HB and HBnoise (what is sidebands selection criteria?). HBnoise takes i/p and o/p voltage nodes and i/p port. In main form -> hbnoise -> NF, we can integrate over some BW (1k - 10M) and get NF.
+   * IIP2 and IIP3 (i/p port is sine) - 2 tone hb with prf sweep. Main form -> IPN curves and select harmonics.
+   * Power consumption - Cannot use DC to find DC current through VDD. Use single tone hb. In main form -> hb -> current (take DC component’s value).
+* Read yap at end of report.
+* Theory - NF, Gain (2/pi * gm*RL) get better with increase in gm, RL. IIP2,3 get better by improving triode limits of Mn. Gain expansion gets better by improving triode limits of Msw’s.
+
+
+VCO (pMOS CC) and /2 circuit
+* Specs -
+   * F0 = 7GHz. Tuning range = 200MHz (6.9 to 7.1 GHz).
+   * Differential amplitude > 1.2V.
+   * Phase noise = -122dBc @ 1MHz, -154dBc @ 20MHz.
+   * KVCO = 70MHz/V. 33% overlap between freq. Ranges.
+* Tran simulations - steady state output and initial transient (startup).
+* Phase noise - pss and pnoise. 
+   * In pss, select HB (not shooting). Then check oscillator checkbox and give the nodes.
+   * In pnoise, sweep the frequency, give # sidebands and mention the oscillator nodes.
+   * In main form -> pnoise -> o/p noise -> dBc
+   * Can use HB for phase noise - HB + HBnoise. In tones, select frequencies and give the fundamental frequency. Check oscillator checkbox and give the o/p nodes. HBnoise settings is same as pnoise settings.
+* KVCO - In pss, sweep a Vctl. In main form -> pss -> harmonic frequency. This is freq. vs vctl. To get KVCO (= d/dv(freq.)) vs vctl, use calculator.
+* Used CML (google circuit - when CLK is HIGH, Q gets D. When CLK is LOW, Q is latched) for /2 circuit (for easy differential /2 and high speed?). Used inverter to buffer with AC coupling.
+* Read the procedure at end of report.
+* Theory - Gain (Vo/Io) = 2 * (2Io/pi) * RL/2. Use noise summary to see what is screwing phase noise over.
+
+
+PA (differential - CS amp, replica bias, Indu at drain)
+* Specs -
+   * Frf = 3.45GHz - 3.55GHz.
+   * P1dB > 20mW (=+13dBm)
+   * AM-PM deviation at P1dB = 30
+   * Gain = 2 V/V
+* Balun then VCVS at i/p, balun at o/p. Ports at i/p and o/p. I/p port has input type sine, with frf and Pin. O/p port can be left default.
+* Gain - simple AC analysis (or S12).
+* P1dB - HB (same as in LNA)
+* AM-PM deviation:- HB -> tones -> frequencies (not names), sweep Pin. In main form, hb -> voltage -> phase and select the o/p port.
+* Power consumption - We do @ P1dB using HB. Main form -> current -> spectrum.
+* Read procedure. Used SP to characterize MN (which was smart).
+* Gain = gm*Ro.

@@ -1,0 +1,11 @@
+﻿Byheart Qs
+* Introduce (tell us about) yourself:-
+   * My name is Amogh and I am in the final year of my dual degree in Electrical Engineering. I was born and brought up in Bangalore.
+   * Coming to my projects, the most relevant one for this role would be
+      * my dual degree project under Nagendra Krishnapura sir. It involves the schematic design, layout and testing of a logarithmic amplifier chip in the 65nm TSMC process. The chip is intended to be used for RSSI, received signal strength indication.
+There is also the Analog IC design course project, where we were asked to design an opamp and the 
+         * RF IC design course projects, where we had to design some blocks used in a transceiver.
+         * Analog systems course project, where we had to design something using basic analog blocks to get used to them.
+      * the mars rover team I was a part of, where I had to design PCBs for controlling the movements of the rover. I had to also work with the microcontrollers that I used on the PCBs and also handle the communication between the onboard computer and these microcontrollers.
+      * There is also my mini project under Professor Arun Karuppaswamy, which was in power electronics, where I had to solve the imbalance problem in 3-level Neutral Point Clamped inverters.
+   * Outside of technical stuff, I like playing sports like volleyball and cricket. I also follow some sports. Another hobby of mine is solving the Rubix cube. And that should give a general overview of who I am.

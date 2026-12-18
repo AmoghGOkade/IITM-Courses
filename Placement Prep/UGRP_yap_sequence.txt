@@ -1,0 +1,48 @@
+﻿Ask if they know about 3 level NPC inverters (first by-heart circuit yourself Fig 7).
+* Explain that in a simple 2-level inverter, each leg can have only 2 possible voltages (+VDC/2 and -VDC/2).
+* Then, tell that in a 3-level inverter, even the 0 can come. Then draw the leg waveform for 3-level SPWM (Fig 12) (that looks like a unipolar 2-level waveform Fig 8). Explain that ‘the intuition’ for why it has lesser THD than a 2-level inverter is because it looks more like a sine wave.
+* Keep in mind that the differential (leg-leg) waveform is a 5 step (VDC, VDC/2, 0, -VDC/2, -VDC) waveform (Fig 9). 
+   * And maybe explain why it has lesser THD than the leg voltage in unipolar using a 2-level inverter (looks closer to a sine wave). 
+   * And maybe also flex why the ripple frequency is 2*fsw+-1 (not 2fsw because half-wave symmetry (odd mf) removes even harmonics) in unipolar using that zoomed in diagram. 
+      * Actually, the fsw+-2 components are as prominent as the 2fsw+-1, but it is probably ok to flex.
+      * More like, the component that needed a very high attenuation is gone. Now, there are components at that frequency, but they are already smallish.
+   * And maybe also how the fundamental amplitude doubles when we move from leg voltage to leg-leg voltage.
+* The biggest advantage (over THD) is that the blocking voltage is lower per device, so cheaper devices can be used for the same VDC and switching loss is lesser (read as to why this is the case). 
+   * Explain how in a 2-level inverter, the full VDC comes across it. But now, the full VDC comes across 2 devices (show the case where if leg output is VDC/2, the bottom 2 devices block the full VDC).
+
+
+Imbalance definition and causes
+* First start off with telling that imbalance is when the 2 caps don’t have an equal VDC/2, VDC/2.
+* Then start with boring reasons like unequal capacitances, unequal device delays (thinking about whether to tell this because they might catch me).
+* Then, tell that a DC current through the mid-point can cause it. Show that if IL flows out, the top capacitor gets charged and bottom one gets discharged.
+
+
+Problems that it causes
+* Tell that it increases THD. Because it goes from 0 to >VDD/2 to 0 and 0 to >-VDD/2 to 0. Looks less like a sine wave (sine wave with a DC component? Not really because the 0 is still 0). 
+* Then show that it can cause a very high voltage across some devices (by showing that when the leg output is 0, the top and bottom devices block the respective capacitor’s voltage).
+
+
+How the imbalance was simulated
+* Just mention as a passing remark that since a lot of the effects that cause the imbalance are intrinsic mismatch related stuff and can’t directly be incorporated in Simulink.
+* Using initial voltages on the capacitors was good enough to cause and keep an imbalance.
+* To test when DC current flows through the midpoint, the load used was a common cathode 3-pulse diode based rectifier (google circuit - power4all). Show diagram if needed to tell how exactly there is a DC current.
+
+
+Proposed solutions
+* Remember chopper circuit (Fig 22). It is just 2 switches (with anti-parallel diode) and an Rch and Lch.
+   * Explain that if top cap has higher than bottom cap - give duty cycle to top switch. Then current develops in the inductor when switch is ON, which discharges top cap. When switch is OFF, this current cannot stop (because of inductor) and so, it flows through bottom diode, charging the bottom cap. Mention charge transfer between higher cap to indu, and then this is given to lower cap from indu.
+   * Explain how the gating pulses are given. The error voltages are Vcap-VDD/2. This cuts-off a positive triangular carrier (+ve because it should not switch ON when error is -ve). The output pulses are the gating pulses of that switch.
+   * Say that this is inefficient, especially because of the external circuitry and losses due to the switches and Rch, so we just meddle with the modulation strategy to make it work.
+* Adding offset to all 3 modulating waves in SPWM
+   * Intuition - An offset forces a net average (DC) current through the midpoint, which can skew the imbalance. +ve offset => -ve (into the caps) current => Upper cap’s voltage decreases and lower’s increases. What is the intuition though? I can explain it using the equations.
+   * Built a simple P controller that added an offset based on the error voltage between the 2 caps.
+   * What the equations say
+      * Basically, delta(Vo) = k*integral(Io). Io = Dao*Ia+Dbo*Ib+Dco*Ic. Where Dao = duty of neutral point (varies with the modulating wave) = 1 - |ma sinwt|. Ia=Im*sin(wt-phi)
+      * Finding the expressions for Io for different signs of Dao, Dbo, Dco (over a full fundamental cycle) and integrating gives 0.
+      * But, when Dao = 1 - |ma*sinwt + Vb|, integrating Io over the full cycle gives a non zero value proportional to Vb.
+   * Adding the offset worsens the leg voltage (adds a DC component), but the leg-leg voltage remains the same.
+   * Limitation - ma should be such that adding the Vb does not send the modulating pulses to overmodulation. So can’t correct huge imbalances.
+* Using redundant (equivalent) switching states in SVPWM to control the overall flow of neutral point current
+   * Read up on and remember 2-level SVM properly. Say that SVM > SPWM, because lower THD and higher DC bus utilization, but very complex.
+   * Tell that ++0 has Ic current through neutral point, but 00- has Ia+Ib=-Ic current. Since both cause identical line-line output voltages, we can use ++0 with a higher (time) ratio than 00- to increase/decrease the neutral point voltage based on the sign of Ic.
+   * Limitations - can't correct heavy imbalances, because time fractions of ++0 to 00- need to be +ve.

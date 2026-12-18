@@ -1,0 +1,47 @@
+﻿Features/ Function
+* When 1KHz is applied, speaker buzzes at 1KHz and LED glows. When it is increased to 2KHz, speaker sound dims and LED also dims. When increased to 3KHz, LED glows and speaker sound increases (now at 3KHz). Increasing beyond that dims the LED and the speaker.
+* When the amplitude of the input sinusoid is increased, LED brightness also increases, because Vpeak detected increases => Vref increases => Vout increases => Vfb increases => ILED increases.
+* When the amplitude of the input sinusoid increases, I forgot if the speaker volume increases. It should, because the fundamental voltage amplitude that the speaker sees reduces, which means that the speaker’s sinusoidal current has a lower amplitude.
+* VDD=5V for the power circuitry. The control circuitry had Vpk-pk = 1V (of the ramp and the sine wave from function generator for ma=1) with VCM=2.5V for everything. AC coupling was used in a couple of places.
+* Vref,max was 250mV for Rsense=5Ohm and ILED,max=50mA.
+
+
+Light (LED) part with constant Vref
+* Somehow, I have the opportunity to yap about the buck converter control circuit.
+   * The “LED driver” is basically a buck with feedback.
+   * We want to make sure to keep the input voltage to the LED as Vref, so we use a buck to get a constant VLED,in from the VDD we have using a buck (see circuit in Fig 2.17).
+   * Use the time domain intuition in the interview, rather than explaining that the integrator is there to push the unity gain frequency behind the double pole.
+   * Why not LDO - more power loss than buck (mentioned in document), may not be able to handle current drawn. Flex by saying that this was in 2nd year, so teaching buck was easier than LDO, so they just made us use buck.
+* Remember the dead-time (non-overlap clock) generator circuit (Fig 2.15). 
+   * The trick is that the caps at the input of the NAND gate (whose outputs are the MOSFET gates) take time to charge (be driven by the inverters). 
+   * The inverter delay is negligible and the horrifying asymmetry of the inverters is just to make the 0 and 1 happen properly.
+   * There is also another circuit used for the non-overlap generator for the class-D amplifier (Fig 3.4).
+* Yap about the need for gate drivers from PESD.
+* The ramp (100KHz) for the comparison to generate the pulses comes from a Schmitt Trigger oscillator.
+   * When the inverting input is biased at VCM, Vin needs to go below -VDD/k + (k+1)/k VCM to switch Vo from VDD to -VSS and above +VSS/k + (k+1)/k VCM. For VSS=0, Vin E [-VDD/k + (k+1)/k VCM, (k+1)/k VCM]. For VCM = VDD/2, Vin E [(k-1)/k * VDD/2, (k+1)/k * VDD/2] => Vin,avg = VDD/2.
+   * Trick is to find the Vin for which V+ = V- when both Vo = VDD and -VSS and then say if Vin is decreased, V+ < V- => Vo switches from VDD to -VSS and if Vin is increased, V+ > V- => Vo switches from -VSS to VDD.
+* If Vref is high, Vout is high => Vfb is high => ILED is high => LED is bright.
+   * Design Rsense such that ILED at max Vfb (=Vout - Vf,diode = Vref) is within rated limit.
+
+
+Sound part with varying duty PWM
+* See full circuit (Fig. 3.6)
+* The varying duty PWM is gotten using SPWM (Fig 3.1) on a differential pair of sine waves.
+* The speaker is fed using a BJT based H-bridge (Fig 3.6).
+   * The 2 inverters are used because the non-overlap generator cannot provide the BJT base current if there are 0 inverters.
+   * They have said that if BJT doesn’t enter saturation, decrease the base resistance to increase the collector current (by increasing base current).
+   * The speaker is modelled as a 32 Ohm resistor + some inductor.
+* The voltage waveform across the speaker is a unipolar voltage waveform.
+   * The speaker only reacts to the current waveform, which is 90 degree phase shifted from the fundamental voltage. Because in the positive half voltage cycle, the waveform goes from VDD->0->VDD, so IL keeps increasing over this - it reaches the peak value at the end of the +ve half cycle (rate of increase is 0 here, because voltage across the inductor is nearly 0).
+   * This means that the BJTs have to be able to carry -ve currents also, while acting as ON switches, because I don’t remember using anti-parallel diodes to support any reverse inductor currents.
+   * Why unipolar - it should be differential, because otherwise, fundamental sinusoid has pk-pk value VDD - now 2VDD. In bipolar, it goes from VDD->-VDD->VDD => the current waveform goes up and down (instead of up and constant/down and constant in unipolar) always => more THD and also 1st unwanted harmonic in unipolar is 2fsw, as against 1fsw in bipolar.
+
+
+Bandpass filters, adder and peak detector
+* It is 2 opamp based 2nd order filters (called Deliyannis filter - a type of Rauch filter) - 1 for passing 1KHz and 1 for passing 3KHz (Fig 4.1).
+* They are added using an opamp based resistive adder (Fig 4.2).
+* Peak detector is needed to convert the net audio signal (the sum of the 1KHz and 3 KHz sinusoids) to DC to feed the LED driver’s Vref.
+   * It is a half-wave rectifier with a capacitor to extract the peak (Fig 4.3)
+   * Opamp based (active) peak detector (Fig 4.4) is used with AC coupling. The opamp makes it so that input signals less than the diode’s forward drop can be rectified.
+   * The time constant of the load should be chosen such that the ripple at Vref is less. But it should also not be chosen so high that it is not able to track slow (low freq.) changes in the input signal amplitude.
+   * Can also mention the resistive divider to step down the peak divider output in case it is too high to feed the LED driver

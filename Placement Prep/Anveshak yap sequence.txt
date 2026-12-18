@@ -1,0 +1,48 @@
+﻿Designed the drive PCB (easyEDA - gmail - amoghgokade, v2_dual_channel_h_drive) for a 4 wheel rover with steering. It had 
+* ESP32-S3 for the 4 dual channel drivers (DIR1,2, PWM1,2) and 4 encoder lines (ENCA, ENCB). 
+* The 4 (nMOS H-bridge) drivers MDD10A, MDD20A (brushed DC motors).
+   * Look up h-bridge
+* Indicator LEDs for PWM/ DIR signals (didn’t use the ones on the drivers, because we stacked them):- Rseries = (Vsup - Vled,drop)/Imax,LED.
+* XT30/60 connectors to take wires out to the motors.
+* Optocouplers between the ESP and the motor driver signal pins (PWM, DIR) - for isolation between the MCU side and the motor/driver side.
+   * Had input current-limiting resistance and pull-down on the output side (because when no input, the PWM/GND lines need to be referenced to GND).
+   * MCU side powered by Xavier powered by battery 1 (12V).
+   * Motor powered by battery 2; driver signals powered by buck (5V) powered by battery 2 (24V).
+   * Why - Noticed that when same supply was used, MCU burn and Xavier USB port damaged.
+
+
+Designed PDB (EasyEDA - gmail - Santycore, Anveshak ARC2024 Version 1 PDB). Had
+* 2 battery inputs - 1 12V battery for Xavier, Comms, 1 24V battery for drive, 1 24V battery for steering and arm motors.
+* 2 relays for cutting off power to motors when a kill switch was pressed. 
+   * The kill switch itself wasn’t used as the switch for one of the lines because of current rating of kill switch? Don’t bring it up unless they ask.
+   * Each relay had to take the entire ON current of all the motors corresponding to the battery it was controlling.
+   * Look up protections for sparking / flyback diode
+* Had a buck to convert to 24V->5V for the motor driver input (PWM, DIR).
+   * Can say that the 2 24V batteries had a common GND to avoid having 2 separate bucks for drive and arm/steering.
+
+
+Wrote Arduino IDE codes for the ESPs for the
+* Drive/steering (arm is similar):- https://github.com/AmoghGOkade/Anveshak/blob/main/MCU_files/Final_H_Drive_ESP_S_Series.ino
+   * See (ChatGPT) the math (taken from the example code) for getting the encoder position from the ENCA and ENCB values.
+      * We have used some cooked logic to control encoders - science code/pantilt code has easier code that can be used for flexing in the interview.
+   * Analogwrite() gave the PWM at the default frequency 1KHz.
+   * Input_pullup mode is used when the signal to be read is only pulled down to GND when a 0 is to be sent and left floating when a 1 is to be sent.
+   * Subscribed to the ROS topic publishing the motor PWM values and published motor angles to a ROS topic.
+* Astrobiology code:- https://github.com/AmoghGOkade/Anveshak/blob/main/MCU_files/Abex_ARC24_updated.ino
+   * Subscribed to a topic that sent (motor) commands to the ESP. Published sensor data when requested by GUI.
+   * Tell that temperature, pressure, humidity, soil moisture etc. sensors were there and that the sensor selection was handled by ABEX module.
+   * Has stepper motor, one brushed DC motor and encoder code. 
+   * Look up such basic encoder code and functionality to flex in interviews.
+
+
+To flex ROS/random stuff more:-
+* Can say that I wrote the python drive code that runs on the Xavier:- https://github.com/AmoghGOkade/Anveshak/blob/main/Python%20ROS%20codes/Full_Potential_Steering.py
+   * Took joystick input and decoded the function to be performed based on what had been pressed on the joystick.
+      * ROS had an inbuilt datatype named Joy that would just give us an array based on the joy buttons that were pressed.
+   * Has a basic (call it) P controller for moving to certain fixed steering positions (motor angles) when needed based on the encoder angles’ feedback from the motor.
+      * When encoders had err_angle = fin_angle - curr_angle, a speed of Kp*err_angle was given to the motors.
+      * Encoders were incremental - the code needed to be started when all wheels were straight.
+   * Can flex differential drive - when right side has higher speed than left, rover turns left (front and back wheels of a side always have the same speed). To rotate in place, left motors in 1 direction - right in the other.
+* Can flex servo motors. Actually don’t. There’s not much in the code to go off of - memory will probably deceive. Unless I look it up from scratch again.
+* Can talk about limit switches (to detect extreme positions) triggering interrupts at the ESP, which sent it back to the Xavier to take decisions.
+* Put lite on neopixel. Do NOT talk about it.
